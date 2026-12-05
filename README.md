@@ -173,6 +173,55 @@ proposal stamped DRAFT.
   (WebView2) and Linux (GTK or Qt), untested so far. The tools that need LibreOffice,
   qpdf, Tesseract or the `scan` extra say so on their screen.
 
+### Open the app from the Desktop (macOS)
+
+To skip the Terminal, you can make a Paperboy icon to double-click. macOS can turn a
+one-line AppleScript into an app.
+
+1. Find where `paperboy` is installed. In Terminal, run:
+
+   ```bash
+   command -v paperboy
+   ```
+
+   It prints the full path, such as `/Users/you/.venv/bin/paperboy`. If nothing is
+   printed, install the app first (see above).
+
+2. Make the icon. This puts **Paperboy.app** on your Desktop:
+
+   ```bash
+   osacompile -o ~/Desktop/Paperboy.app \
+     -e "do shell script \"$(command -v paperboy) app > /dev/null 2>&1 &\""
+   ```
+
+   If you'd rather not use the Terminal, open **Script Editor** (Applications →
+   Utilities) and paste this line in, with your own path from step 1:
+
+   ```applescript
+   do shell script "/Users/you/.venv/bin/paperboy app > /dev/null 2>&1 &"
+   ```
+
+   Then choose **File → Export**, set **File Format** to **Application** and save it to
+   the Desktop.
+
+3. Double-click **Paperboy** on the Desktop to open the app. To keep it in the Dock,
+   drag the icon onto the Dock.
+
+Some things to know:
+
+- **How it works:** the icon runs the same `paperboy app` command in the background
+  (`&`) and discards its text output (`> /dev/null 2>&1`). The icon quits straight away
+  and the Paperboy window stays open.
+- **The Dock icon:** while the app is open, the Dock shows Python's icon, not
+  Paperboy's.
+- **Use a fixed install:** the icon points at one path. If you move or delete that
+  Python environment, make the icon again. `uvx` doesn't keep a fixed path, so use
+  `pip install "paperboy-mcp[app]"` or `uv tool install "paperboy-mcp[app]"` instead.
+- **To remove it,** drag the icon to the Trash.
+- **To read more,** run `man osacompile`, or see Apple's
+  [technical note on `do shell script`](https://developer.apple.com/library/archive/technotes/tn2065/_index.html)
+  (TN2065).
+
 ## Install
 
 Requires Python 3.10+. The quickest path is [`uv`](https://docs.astral.sh/uv/):
