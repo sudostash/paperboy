@@ -45,6 +45,11 @@ def _build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("list-clients", help="Show known MCP clients and whether they are detected.")
 
+    app = sub.add_parser("app", help="Open the Paperboy app: every tool in a window "
+                                     '(needs the app extra: pip install "paperboy-mcp[app]").')
+    app.add_argument("--debug", action="store_true",
+                     help="Allow the browser developer tools in the window.")
+
     cfg = sub.add_parser("config", help="Print a copy-pasteable config snippet.")
     cfg.add_argument("--name", default=SERVER_NAME)
     cfg.add_argument("--root", default=None)
@@ -71,6 +76,10 @@ def main(argv: list[str] | None = None) -> None:
         from .server import serve
         serve()
         return
+
+    if args.cmd == "app":
+        from .app.window import main as app_main
+        raise SystemExit(app_main(debug=args.debug))
 
     if args.cmd == "list-clients":
         for c in I.list_clients():

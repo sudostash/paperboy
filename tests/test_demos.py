@@ -158,7 +158,8 @@ def test_every_tutorial_video_has_a_scenario():
     # A guide never links a video that no scenario records.
     doc = (DEMOS.parent / "docs" / "tutorials.md").read_text(encoding="utf-8")
     linked = re.findall(re.escape(record.RELEASE_URL) + r"([\w-]+)\.webm", doc)
-    assert linked and set(linked) <= set(SCENARIOS)
+    # The app's video is recorded by record_app.py, not from a scenario.
+    assert linked and set(linked) <= set(SCENARIOS) | {"app"}
 
 
 @pytest.mark.parametrize("slug", sorted(SCENARIOS))

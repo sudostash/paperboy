@@ -87,7 +87,8 @@ jobs:
 
   demos:
     # Plays every demo scenario in a real browser and records a video, so the
-    # tutorial harness can't silently break. Browser tests skip in `test`.
+    # tutorial harness can't silently break, and drives the desktop app's page.
+    # Browser tests skip in `test`.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -102,5 +103,5 @@ jobs:
           pip install -e ".[dev,demo,scan]"
           python -m playwright install --with-deps chromium
 
-      - name: Test demos
-        run: pytest -q tests/test_demos.py
+      - name: Test demos and the app's page
+        run: pytest -q tests/test_demos.py tests/test_app_page.py

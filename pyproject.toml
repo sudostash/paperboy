@@ -49,6 +49,10 @@ dev = [
 demo = [
     "playwright>=1.40",
 ]
+# The desktop app (paperboy app): a native window showing every tool.
+app = [
+    "pywebview>=6.2.1",   # BSD-3-Clause; WebKit on macOS, WebView2 on Windows, GTK/Qt on Linux
+]
 # clean_scans: finding the page in a photo, flattening its perspective, whitening.
 scan = [
     "opencv-python-headless>=4.10.0.84",  # Apache-2.0; only given pixels Pillow decoded;

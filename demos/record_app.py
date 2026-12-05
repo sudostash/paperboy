@@ -1,0 +1,195 @@
+"""Record the demo video of the Paperboy app: its real page and the real tools, in a
+browser (see app_harness.py), with a pointer drawn so viewers can follow the clicks.
+
+    python demos/record_app.py            # writes out/videos/app.webm
+    python demos/record_app.py --headed   # watch it record
+
+It turns two receipts and a photo into one PDF, merges three PDFs in a new order, and
+stamps DRAFT across a proposal. The system's file dialogs can't be filmed, so picking
+files is shown as the app's own Add files button answering with the sample files.
+"""
+from __future__ import annotations
+
+import argparse
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+
+import app_harness  # noqa: E402
+import demo_pdfs  # noqa: E402
+
+from paperboy.app.api import Api  # noqa: E402
+
+OUT = HERE / "out"
+VIDEO = "app.webm"
+VIEWPORT = {"width": 1280, "height": 720}
+
+# A pointer the page draws, moved to each thing before it is clicked.
+POINTER = """
+(() => {
+  const dot = document.createElement('div');
+  dot.id = 'demo-pointer';
+  Object.assign(dot.style, {position: 'fixed', left: '640px', top: '360px', width: '18px',
+    height: '18px', borderRadius: '50%', background: 'rgba(31, 94, 255, .85)',
+    border: '2px solid white', boxShadow: '0 1px 6px rgba(0,0,0,.35)', zIndex: 99,
+    pointerEvents: 'none', transition: 'left .55s ease, top .55s ease, transform .15s',
+    transform: 'translate(-50%, -50%)'});
+  document.body.append(dot);
+})();
+"""
+
+
+class Picker(Api):
+    """The app's Api, with the file dialogs answering with the demo's files."""
+
+    def __init__(self, picks: list):
+        super().__init__()
+        self.picks = picks
+
+    def choose_files(self, accept="", multiple=False):
+        return self.picks.pop(0)
+
+    def reveal(self, path):
+        return True
+
+    def open(self, path):
+        return True
+
+
+def workspace() -> Path:
+    """A short-named folder, so the paths the app shows read well."""
+    base = "/tmp" if Path("/tmp").is_dir() else None
+    folder = Path(tempfile.mkdtemp(prefix="paperboy-demo-", dir=base)) / "Documents"
+    folder.mkdir()
+    return folder
+
+
+class Film:
+    def __init__(self, page, pause: float):
+        self.page, self.pause = page, pause
+
+    def wait(self, seconds: float) -> None:
+        if self.pause:
+            self.page.wait_for_timeout(int(seconds * 1000 * self.pause))
+
+    def point(self, selector: str) -> None:
+        box = self.page.locator(selector).first.bounding_box()
+        self.page.evaluate(
+            "([x, y]) => { const d = document.getElementById('demo-pointer');"
+            " d.style.left = x + 'px'; d.style.top = y + 'px'; }",
+            [box["x"] + box["width"] / 2, box["y"] + box["height"] / 2])
+        self.wait(0.7)
+
+    def click(self, selector: str) -> None:
+        self.point(selector)
+        self.page.evaluate("document.getElementById('demo-pointer').style.transform = "
+                           "'translate(-50%, -50%) scale(.7)'")
+        self.page.locator(selector).first.click()
+        self.page.evaluate("setTimeout(() => document.getElementById('demo-pointer')"
+                           ".style.transform = 'translate(-50%, -50%)', 150)")
+        self.wait(0.5)
+
+    def type(self, selector: str, text: str) -> None:
+        self.click(selector)
+        self.page.locator(selector).first.press_sequentially(
+            text, delay=70 if self.pause else 0)
+        self.wait(0.4)
+
+    def run(self) -> None:
+        self.click("button.primary")
+        self.page.wait_for_selector(".status .callout", timeout=60_000)
+        self.page.locator(".status").scroll_into_view_if_needed()
+        self.wait(2.5)
+
+
+def play(page, folder: Path, pause: float) -> None:
+    film = Film(page, pause)
+    page.evaluate(POINTER)
+    film.wait(2)
+
+    # Three receipts and a photo, into one PDF.
+    film.click("#menu button[data-tool=images_to_pdf]")
+    film.click("[data-field=input_paths] button:has-text('Add files…')")
+    page.wait_for_selector("#screen .file img >> nth=2")
+    film.wait(1.2)
+    film.click("[aria-label='Move receipt-taxi.jpg up']")
+    film.wait(0.6)
+    film.run()
+
+    # Three PDFs, merged in a new order.
+    film.click("#menu button[data-tool=merge_pdfs]")
+    film.click("[data-field=input_paths] button:has-text('Add files…')")
+    page.wait_for_selector("#screen .file img >> nth=2")
+    film.wait(1)
+    film.click("[aria-label='Move report.pdf up']")     # the report first
+    film.click("[aria-label='Move report.pdf up']")
+    film.run()
+
+    # A proposal stamped DRAFT, found by searching the menu.
+    film.type("#search", "watermark")
+    film.click("#menu button[data-tool=add_watermark]")
+    film.click("[data-field=input_path] button:has-text('Choose…')")
+    page.wait_for_selector("#screen .file img")
+    film.type("[data-field=text] input", "DRAFT")
+    film.run()
+    film.wait(1.5)
+
+
+def record(out: Path = OUT, headed: bool = False, pause: float = 1.0,
+           browser=None) -> Path:
+    """Record the video to ``<out>/videos/app.webm`` and return its path, in *browser*
+    (a Playwright Browser) or one of its own."""
+    if browser is None:
+        from playwright.sync_api import sync_playwright  # optional: the [demo] extra
+        with sync_playwright() as pw:
+            own = pw.chromium.launch(headless=not headed)
+            try:
+                return record(out, headed, pause, own)
+            finally:
+                own.close()
+    folder = workspace()
+    try:
+        names = ["receipt-taxi.jpg", "receipt-hotel.jpg", "lease-photo.jpg", "report.pdf",
+                 "invoice.pdf", "quote.pdf", "proposal.pdf"]
+        demo_pdfs.build(names, folder)
+        api = Picker([
+            [str(folder / n) for n in ("receipt-hotel.jpg", "receipt-taxi.jpg",
+                                       "lease-photo.jpg")],
+            [str(folder / n) for n in ("report.pdf", "invoice.pdf", "quote.pdf")],
+            [str(folder / "proposal.pdf")],
+        ])
+        videos = out / "videos"
+        raw = out / "app" / "raw"
+        videos.mkdir(parents=True, exist_ok=True)
+        target = videos / VIDEO
+        context = browser.new_context(viewport=VIEWPORT, device_scale_factor=1,
+                                      record_video_dir=str(raw), record_video_size=VIEWPORT)
+        page = context.new_page()
+        errors: list[str] = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        app_harness.load(page, api)
+        play(page, folder, pause)
+        context.close()                # finishes the video
+        if errors:
+            raise RuntimeError(f"app page errors: {errors}")
+        page.video.save_as(str(target))
+        shutil.rmtree(out / "app", ignore_errors=True)
+        print(f"recorded {target}")
+        return target
+    finally:
+        shutil.rmtree(folder.parent, ignore_errors=True)
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--headed", action="store_true", help="show the browser")
+    args = parser.parse_args(argv)
+    record(headed=args.headed)
+
+
+if __name__ == "__main__":
+    main()

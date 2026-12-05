@@ -1,0 +1,563 @@
+"""The desktop app's Python side: the catalog of screens held to the tools, the page's
+bridge (Api), and the window. The page itself is tested in a browser in
+test_app_page.py."""
+from __future__ import annotations
+
+import asyncio
+import base64
+import inspect
+import io
+import sys
+import types
+import typing
+from pathlib import Path
+
+import pytest
+from mcp.types import CallToolResult, ImageContent, TextContent
+from PIL import Image
+
+from paperboy import server
+from paperboy.app import api as A
+from paperboy.app import catalog as C
+from paperboy.app import window as W
+from paperboy.results import Bookmark, CommentInput, TextEdit
+
+ROWS = {("edit_text", "edits"): TextEdit, ("set_outline", "entries"): Bookmark,
+        ("add_comments", "comments"): CommentInput}
+
+
+def registered() -> set[str]:
+    return {t.name for t in asyncio.run(server.mcp.list_tools())}
+
+
+# --------------------------------------------------------------------------- #
+# The catalog, held to the tools
+# --------------------------------------------------------------------------- #
+
+
+def test_every_tool_has_a_screen_or_a_reason():
+    tools, screens = registered(), set(C.by_tool())
+    assert len(screens) == len(C.SCREENS)              # no tool twice
+    assert screens | set(C.LEFT_OUT) == tools
+    assert not screens & set(C.LEFT_OUT)
+
+
+@pytest.mark.parametrize("screen", C.SCREENS, ids=lambda s: s.tool)
+def test_a_screen_fills_its_tools_arguments(screen):
+    params = inspect.signature(getattr(server, screen.tool)).parameters
+    names = [f.name for f in screen.fields]
+    assert len(names) == len(set(names))
+    skipped = set(C.SKIPPED.get(screen.tool, {}))
+    assert set(names) | skipped | {"overwrite"} >= set(params)   # every argument is shown...
+    assert set(names) <= set(params)                             # ...and only arguments
+    assert not set(names) & skipped
+    for name, p in params.items():  # an argument the tool needs is needed on the screen
+        if p.default is inspect.Parameter.empty:
+            assert next(f for f in screen.fields if f.name == name).required, name
+    assert screen.group in C.GROUPS and screen.summary and screen.action
+
+
+@pytest.mark.parametrize("screen", C.SCREENS, ids=lambda s: s.tool)
+def test_a_screens_fields_are_well_formed(screen):
+    for f in screen.fields:
+        assert f.kind in C.KINDS, f.name
+        assert f.label
+        if f.kind in ("file", "files"):
+            assert f.accept in C.ACCEPT and f.accept in C.NOUNS
+        if f.kind in ("choice", "checks"):
+            assert f.options and len({v for v, _ in f.options}) == len(f.options)
+        if f.kind in ("password", "formvalues"):
+            assert f.of in [g.name for g in screen.fields], f.name
+        if f.kind == "rows":
+            keys = typing.get_type_hints(ROWS[screen.tool, f.name]).keys()
+            assert f.columns and {c.name for c in f.columns} <= set(keys)
+            assert all(c.kind in ("text", "integer", "choice") for c in f.columns)
+
+
+def test_choices_offer_only_what_the_tool_takes():
+    """Where a tool's argument lists its values (a Literal), a choice offers only those."""
+    for screen in C.SCREENS:
+        hints = typing.get_type_hints(getattr(server, screen.tool), include_extras=True)
+        for f in screen.fields:
+            allowed = _literals(hints.get(f.name))
+            if allowed and f.kind in ("choice", "checks"):
+                assert {v for v, _ in f.options} <= allowed, (screen.tool, f.name)
+
+
+def _literals(hint) -> set:
+    if hint is None:
+        return set()
+    if typing.get_origin(hint) is typing.Literal:
+        return set(typing.get_args(hint))
+    found = set()
+    for arg in typing.get_args(hint):
+        found |= _literals(arg)
+    return found
+
+
+def test_skipped_arguments_and_left_out_tools_are_real():
+    tools = registered()
+    assert set(C.LEFT_OUT) <= tools and all(C.LEFT_OUT.values())
+    for tool, args in C.SKIPPED.items():
+        params = inspect.signature(getattr(server, tool)).parameters
+        assert set(args) <= set(params) and all(args.values())
+
+
+def test_screens_go_to_the_page_with_the_tools_defaults():
+    screen = C.by_tool()["add_watermark"]
+    data = C.to_json(screen, server.add_watermark)
+    fields = {f["name"]: f for f in data["fields"]}
+    assert fields["opacity"]["default"] == 0.2 and fields["position"]["default"] == "center"
+    assert "default" not in fields["text"]                 # None is no default
+    assert fields["input_path"]["accept"] == {
+        "key": "pdf", "name": "PDF", "extensions": [".pdf"], "one": "a PDF", "many": "PDFs"}
+    assert fields["password"]["of"] == "input_path"
+    assert fields["opacity"]["min"] == 0 and fields["opacity"]["max"] == 1
+    assert data["replaceable"] is True and data["action"] == "Add watermark"
+    edits = {f["name"]: f for f in C.to_json(C.by_tool()["edit_text"],
+                                               server.edit_text)["fields"]}["edits"]
+    assert [c["name"] for c in edits["columns"]] == ["find", "replace", "align"]
+    info = C.to_json(C.by_tool()["compare_pdfs"], server.compare_pdfs)
+    assert info["replaceable"] is False
+
+
+# --------------------------------------------------------------------------- #
+# Api: what the page asks of Python
+# --------------------------------------------------------------------------- #
+
+
+@pytest.fixture
+def api(settings):
+    return A.Api(settings)
+
+
+def test_the_catalog_lists_every_screen(api):
+    data = api.catalog()
+    assert data["groups"] == list(C.GROUPS) and data["version"]
+    assert [s["tool"] for s in data["screens"]] == [s.tool for s in C.SCREENS]
+
+
+def test_the_api_uses_the_servers_settings():
+    assert A.Api()._settings is server.SETTINGS
+
+
+def test_file_info(api, doc, make_encrypted, tmp_path):
+    info = api.file_info(str(doc))
+    assert info == {"path": str(doc.resolve()), "name": "doc.pdf",
+                    "size": doc.stat().st_size, "kind": "pdf", "pages": 5,
+                    "encrypted": False}
+    locked = api.file_info(str(make_encrypted()))
+    assert locked["encrypted"] is True and locked["pages"] is None
+    pic = tmp_path / "pic.png"
+    Image.new("RGB", (10, 10)).save(pic)
+    assert api.file_info(str(pic))["kind"] == "image"
+    note = tmp_path / "note.txt"
+    note.write_text("hi")
+    assert api.file_info(str(note))["kind"] == "other"
+    assert "not found" in api.file_info(str(tmp_path / "missing.pdf"))["error"]
+    assert api.file_info(None)["error"] == "Choose a file"
+
+
+def test_file_info_of_a_damaged_pdf(api, tmp_path, monkeypatch):
+    bad = tmp_path / "bad.pdf"
+    bad.write_bytes(b"not a pdf")
+    assert "Could not open" in api.file_info(str(bad))["error"]
+
+    def boom(*a, **k):
+        raise RuntimeError("no")
+    monkeypatch.setattr("paperboy.engine.pdf_info", boom)
+    assert api.file_info(str(bad)) == {"error": "Paperboy couldn't read this file"}
+
+
+def _png(url: str) -> Image.Image:
+    prefix = "data:image/png;base64,"
+    assert url.startswith(prefix)
+    return Image.open(io.BytesIO(base64.b64decode(url[len(prefix):])))
+
+
+def test_thumbnails(api, doc, make_encrypted, tmp_path):
+    page = _png(api.thumbnail(str(doc)))
+    assert max(page.size) == A.THUMB_PX
+    locked = make_encrypted(password="pw")
+    assert api.thumbnail(str(locked)) is None
+    assert api.thumbnail(str(locked), "pw") is not None
+    photo = tmp_path / "photo.jpg"
+    Image.new("RGB", (1200, 900), "red").save(photo)
+    assert max(_png(api.thumbnail(str(photo))).size) == A.THUMB_PX
+    clear = tmp_path / "clear.png"
+    Image.new("RGBA", (50, 30), (0, 0, 0, 0)).save(clear)
+    assert _png(api.thumbnail(str(clear))).mode == "RGBA"
+    note = tmp_path / "note.txt"
+    note.write_text("hi")
+    assert api.thumbnail(str(note)) is None
+    fake = tmp_path / "fake.png"
+    fake.write_bytes(b"not an image")
+    assert api.thumbnail(str(fake)) is None
+
+
+def test_running_a_tool(api, doc, tmp_path):
+    out = tmp_path / "rotated.pdf"
+    reply = api.run("rotate_pages", {"input_path": str(doc), "degrees": 90,
+                                     "output_path": str(out)})
+    assert reply["result"]["output"] == str(out) and out.exists()
+    assert out.resolve() in api._made
+    folder = api.run("split_pdf", {"input_path": str(doc)})["result"]["output_dir"]
+    assert Path(folder).resolve() in api._made
+    api._remember(["not", "a", "dict"])                 # nothing to note
+
+
+def test_running_a_tool_reports_problems(api, doc):
+    assert api.run("view_pages", {"input_path": str(doc)}) == {"error": "Unknown tool"}
+    assert api.run("rotate_pages", ["not", "a", "dict"]) == {"error": "Check the form"}
+    reply = api.run("rotate_pages", {"input_path": str(doc), "degrees": "sideways"})
+    assert reply["error"].startswith("Check the form: degrees:")
+    assert api.run("rotate_pages", {"input_path": str(doc), "degrees": 90,
+                                    "colour": "red"}) == {
+        "error": "Check the form: colour: Unexpected keyword argument"}
+    reply = api.run("rotate_pages", {"input_path": str(doc), "degrees": 45})
+    assert "90" in reply["error"] and "result" not in reply
+    assert "not found" in api.run("pdf_info", {"input_path": "/no/such.pdf"})["error"]
+
+
+def test_a_validation_message_names_at_most_three_fields():
+    from pydantic import validate_call
+
+    @validate_call
+    def f(a: int, b: int, c: int, d: int, e: list[int]):
+        pass
+    with pytest.raises(A.ValidationError) as exc:
+        f("x", "x", "x", "x", ["x"])
+    message = A._problem(exc.value)
+    assert message.count(":") == 4 and "d:" not in message
+    assert A._problem(types.SimpleNamespace(errors=lambda: [{}])) == \
+        "Check the form: a value: invalid"
+
+
+def test_unexpected_failures_are_reported_plainly(api, doc, monkeypatch):
+    def user_error(**kwargs):
+        raise A.PdfUserError("plainly wrong")
+
+    def crash(**kwargs):
+        raise RuntimeError("secret details")
+    monkeypatch.setattr(A, "_checked", lambda tool: user_error)
+    assert api.run("pdf_info", {}) == {"error": "plainly wrong"}
+    monkeypatch.setattr(A, "_checked", lambda tool: crash)
+    reply = api.run("pdf_info", {})
+    assert reply == {"error": "Something went wrong in pdf_info; nothing was saved"}
+
+
+def test_tool_replies_with_pictures_become_data_urls():
+    png = base64.b64encode(b"png!").decode()
+    reply = CallToolResult(content=[TextContent(type="text", text="{}"),
+                                    ImageContent(type="image", data=png,
+                                                 mimeType="image/png")],
+                           structuredContent={"same": 1})
+    assert A._plain(reply) == {"same": 1, "pictures": [f"data:image/png;base64,{png}"]}
+    assert A._plain({"a": Path("/x")}) == {"a": "/x"}
+
+
+def test_comparing_returns_its_pictures(api, tmp_path):
+    from reportlab.pdfgen import canvas
+    paths = []
+    for name, word in (("a.pdf", "One"), ("b.pdf", "Two")):
+        c = canvas.Canvas(str(tmp_path / name))
+        c.setFont("Helvetica", 60)
+        c.drawString(72, 600, word)
+        c.save()
+        paths.append(str(tmp_path / name))
+    result = api.run("compare_pdfs", {"path_a": paths[0], "path_b": paths[1],
+                                      "mode": "visual"})["result"]
+    assert result["changed"] == 1 and result["pictures"][0].startswith("data:image/png")
+
+
+def test_form_fields(api, tmp_path):
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "demos"))
+    import demo_pdfs
+    form = demo_pdfs.build_delivery_form(tmp_path / "form.pdf")
+    names = [f["name"] for f in api.form_fields(str(form))["result"]["fields"]]
+    assert "name" in names
+
+
+# --- the computer: dialogs, the Finder, opening files ---------------------------------
+
+
+class FakeWindow:
+    def __init__(self, answer):
+        self.answer, self.calls = answer, []
+
+    def create_file_dialog(self, kind, **kwargs):
+        self.calls.append((kind, kwargs))
+        return self.answer
+
+
+@pytest.fixture
+def fake_webview(monkeypatch):
+    module = types.SimpleNamespace(FileDialog=types.SimpleNamespace(OPEN=10, FOLDER=20,
+                                                                    SAVE=30))
+    monkeypatch.setitem(sys.modules, "webview", module)
+    return module
+
+
+def test_choosing_files(api, fake_webview):
+    api._attach(FakeWindow(("/a.pdf", "/b.pdf")))
+    assert api.choose_files("pdf", True) == ["/a.pdf", "/b.pdf"]
+    kind, kwargs = api._window.calls[0]
+    assert kind == 10 and kwargs == {"allow_multiple": True,
+                                     "file_types": ("PDF (*.pdf)", "All files (*.*)")}
+    api._attach(FakeWindow(None))
+    assert api.choose_files("nonsense") == []
+    assert api._window.calls[0][1]["file_types"] == ()
+
+
+def test_choosing_where_to_save(api, fake_webview, tmp_path):
+    api._attach(FakeWindow(str(tmp_path / "out.pdf")))
+    assert api.choose_save("merged.pdf", str(tmp_path / "in" / "a.pdf")) == \
+        str(tmp_path / "out.pdf")
+    assert api._window.calls[0] == (30, {"directory": str(tmp_path / "in"),
+                                          "save_filename": "merged.pdf"})
+    api._attach(FakeWindow([str(tmp_path / "x.pdf")]))   # some platforms give a list
+    assert api.choose_save() == str(tmp_path / "x.pdf")
+    assert api._window.calls[0][1] == {"directory": str(Path.home()),
+                                       "save_filename": "result.pdf"}
+    api._attach(FakeWindow(None))
+    assert api.choose_save("a.pdf") is None
+
+
+def test_choosing_a_folder(api, fake_webview):
+    api._attach(FakeWindow(("/some/folder",)))
+    assert api.choose_folder() == "/some/folder"
+    api._attach(FakeWindow(None))
+    assert api.choose_folder() is None
+
+
+@pytest.fixture
+def launched(monkeypatch):
+    calls = []
+    monkeypatch.setattr(A, "_launch", lambda argv: calls.append(argv) or True)
+    return calls
+
+
+@pytest.mark.parametrize("platform, windows, want", [
+    ("darwin", False, ["open", "-R"]), ("win32", True, ["explorer", "/select,"]),
+    ("linux", False, ["xdg-open"])])
+def test_showing_in_the_finder(api, doc, launched, monkeypatch, platform, windows, want):
+    monkeypatch.setattr(A.sys, "platform", platform)
+    monkeypatch.setattr(A, "_windows", lambda: windows)
+    assert api.reveal(str(doc))
+    target = str(doc.parent.resolve()) if platform == "linux" else str(doc.resolve())
+    assert launched == [[*want, target]]
+    assert not api.reveal(str(doc.parent / "missing.pdf"))
+
+
+def test_only_what_the_app_wrote_opens(api, doc, tmp_path, launched, monkeypatch):
+    monkeypatch.setattr(A.sys, "platform", "darwin")
+    assert not api.open(str(doc))                          # the user's own file: no
+    out = tmp_path / "out.pdf"
+    api.run("extract_pages", {"input_path": str(doc), "pages": "1",
+                              "output_path": str(out)})
+    assert api.open(str(out)) and launched == [["open", str(out.resolve())]]
+    out.unlink()
+    assert not api.open(str(out))                          # gone since
+    monkeypatch.setattr(A.sys, "platform", "linux")
+    api._made.add(doc.resolve())
+    assert api.open(str(doc)) and launched[-1] == ["xdg-open", str(doc.resolve())]
+
+
+def test_opening_on_windows(api, doc, monkeypatch):
+    opened = []
+    monkeypatch.setattr(A, "_windows", lambda: True)
+    monkeypatch.setattr(A.os, "startfile", opened.append, raising=False)
+    api._made.add(doc.resolve())
+    assert api.open(str(doc)) and opened == [str(doc.resolve())]
+
+    def refuse(path):
+        raise OSError("no")
+    monkeypatch.setattr(A.os, "startfile", refuse, raising=False)
+    assert not api.open(str(doc))
+
+
+def test_launching_a_system_opener(monkeypatch):
+    started = []
+
+    class Popen:
+        def __init__(self, argv, **kwargs):
+            started.append((argv, kwargs))
+    monkeypatch.setattr(A.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(A.subprocess, "Popen", Popen)
+    assert A._launch(["open", "-R", "/x"])
+    argv, kwargs = started[0]
+    assert argv == ["/usr/bin/open", "-R", "/x"] and "shell" not in kwargs
+    assert kwargs["start_new_session"] is True
+
+    def fail(*a, **k):
+        raise OSError("no")
+    monkeypatch.setattr(A.subprocess, "Popen", fail)
+    assert not A._launch(["open", "/x"])
+    monkeypatch.setattr(A.shutil, "which", lambda name: None)
+    assert not A._launch(["open", "/x"])
+
+
+# --------------------------------------------------------------------------- #
+# The window
+# --------------------------------------------------------------------------- #
+
+
+def test_the_page_is_one_self_contained_document():
+    html = W.page()
+    assert "/*APP_CSS*/" not in html and "/*APP_JS*/" not in html
+    assert "window.paperboy" in html and ".sidebar" in html
+    assert "default-src 'none'" in html
+    assert "http://" not in html and "https://" not in html   # loads nothing
+
+
+class FakeDom:
+    def __init__(self):
+        self.document = types.SimpleNamespace(events=types.SimpleNamespace(
+            dragover=Handlers(), drop=Handlers()))
+
+
+class Handlers(list):
+    def __iadd__(self, handler):
+        self.append(handler)
+        return self
+
+
+class Handler:
+    def __init__(self, callback, prevent_default=False, stop_propagation=False):
+        self.callback, self.prevent_default = callback, prevent_default
+        self.stop_propagation = stop_propagation
+
+
+def test_dropped_files_reach_the_page():
+    ran = []
+    window = types.SimpleNamespace(evaluate_js=ran.append)
+    W.dropped(window, {"dataTransfer": {"files": [
+        {"name": "a.pdf", "pywebviewFullPath": "/x/a .pdf"}, {"name": "b.pdf"},
+        "junk"]}})
+    assert ran == ['window.paperboy && window.paperboy.dropped(["/x/a\\u2028.pdf"])']
+    W.dropped(window, {})                                  # a drag with no files
+    W.dropped(window, {"dataTransfer": None})
+    assert len(ran) == 1
+
+
+def test_the_window_listens_for_drops(monkeypatch):
+    monkeypatch.setitem(sys.modules, "webview", types.ModuleType("webview"))
+    monkeypatch.setitem(sys.modules, "webview.dom",
+                        types.SimpleNamespace(DOMEventHandler=Handler))
+    ran = []
+    window = types.SimpleNamespace(dom=FakeDom(), evaluate_js=ran.append)
+    W.listen_for_drops(window)
+    events = window.dom.document.events
+    assert events.dragover[0].prevent_default and events.dragover[0].callback({}) is None
+    drop = events.drop[0]
+    assert drop.prevent_default and drop.stop_propagation
+    drop.callback({"dataTransfer": {"files": [{"pywebviewFullPath": "/a.pdf"}]}})
+    assert ran and "/a.pdf" in ran[0]
+
+
+def test_the_app_needs_pywebview(monkeypatch, capsys):
+    monkeypatch.setitem(sys.modules, "webview", None)       # import fails
+    assert W.main() == 1
+    assert 'pip install "paperboy-mcp[app]"' in capsys.readouterr().out
+
+
+def test_the_app_opens_a_window(monkeypatch):
+    made = {}
+
+    class Events:
+        def __init__(self):
+            self.loaded = Handlers()
+
+    class Window:
+        def __init__(self, title, **kwargs):
+            made.update(title=title, **kwargs)
+            self.events = Events()
+
+        def get_current_url(self):
+            return "file:///app/"
+
+    def start(**kwargs):
+        made["start"] = kwargs
+        made["window"].events.loaded[0]()                  # the page has loaded
+
+    def create_window(title, **kwargs):
+        made["window"] = Window(title, **kwargs)
+        return made["window"]
+    listened = []
+    monkeypatch.setitem(sys.modules, "webview", types.SimpleNamespace(
+        create_window=create_window, start=start))
+    monkeypatch.setattr(W, "listen_for_drops", listened.append)
+    assert W.main(debug=True) == 0
+    assert made["title"] == "Paperboy" and isinstance(made["js_api"], A.Api)
+    assert made["js_api"]._window is made["window"] and listened == [made["window"]]
+    assert made["js_api"]._home == "file:///app"
+    assert made["start"] == {"debug": True, "private_mode": True}
+    assert made["html"] == W.page() and made["min_size"] == W.MIN_SIZE
+
+
+def test_the_cli_opens_the_app(monkeypatch):
+    from paperboy import cli
+    opened = []
+    monkeypatch.setattr("paperboy.app.window.main",
+                        lambda debug=False: opened.append(debug) or 0)
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["app", "--debug"])
+    assert exc.value.code == 0 and opened == [True]
+
+
+class Shown:
+    """A window showing *url*; records pages loaded into it."""
+
+    def __init__(self, url):
+        self.url, self.loaded = url, []
+
+    def get_current_url(self):
+        return self.url
+
+    def load_html(self, html, base_uri):
+        self.loaded.append((html, base_uri))
+
+
+def test_the_window_goes_back_to_the_apps_page(monkeypatch):
+    listened = []
+    monkeypatch.setattr(W, "listen_for_drops", listened.append)
+    api = A.Api()
+    window = Shown(None)                                   # pywebview: about:blank
+    W.loaded(window, api)                                  # the app's page, first
+    assert api._home == "about:blank" and listened == [window] and not window.loaded
+    window.url = "file:///Users/me/Downloads/evil.html"    # a file dropped on the window
+    W.loaded(window, api)
+    assert window.loaded == [(W.page(), "about:blank")] and listened == [window]
+    window.url = None
+    W.loaded(window, api)                                  # back, and listening again
+    assert listened == [window, window]
+
+
+def test_only_the_apps_page_is_answered(api, doc):
+    window = Shown("file:///app/")
+    api._attach(window, "file:///app")
+    assert api.file_info(str(doc))["pages"] == 5
+    window.url = "https://example.com/"
+    for call in (lambda: api.catalog(), lambda: api.file_info(str(doc)),
+                 lambda: api.thumbnail(str(doc)), lambda: api.form_fields(str(doc)),
+                 lambda: api.run("pdf_info", {"input_path": str(doc)}),
+                 lambda: api.choose_files(), lambda: api.choose_save(),
+                 lambda: api.choose_folder(), lambda: api.reveal(str(doc)),
+                 lambda: api.open(str(doc))):
+        assert call() == A.REFUSED
+    api._attach(window, A.where(None))                     # the app's page: about:blank
+    assert api.catalog() == A.REFUSED
+    window.url = None
+    assert api.catalog()["screens"]
+
+
+def test_dialogs_before_the_window_opens(api):
+    assert api.choose_files() == [] and api.choose_save() is None
+    assert api.choose_folder() is None
+
+
+def test_huge_pictures_get_no_preview(api, tmp_path, monkeypatch):
+    monkeypatch.setattr(A, "THUMB_MAX_PIXELS", 100)
+    pic = tmp_path / "big.png"
+    Image.new("RGB", (20, 20)).save(pic)
+    assert api.thumbnail(str(pic)) is None

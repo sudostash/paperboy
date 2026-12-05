@@ -6,8 +6,9 @@
 #
 # Jobs: lint, test-3.10 .. test-3.13 (with the 95% branch-coverage gate), test-mcp1,
 # test-lowest (lowest dependency versions pyproject.toml allows) and demos (a real
-# browser). Each job gets its own virtualenv under .ci/ (git-ignored), made with uv,
-# which also downloads any Python version that isn't installed.
+# browser, also driving the desktop app's page). Each job gets its own virtualenv under
+# .ci/ (git-ignored), made with uv, which also downloads any Python version that isn't
+# installed.
 #
 # Needs: uv (https://docs.astral.sh/uv/) and qpdf. LibreOffice is optional: without
 # it, the conversion tests skip (CI installs it on Linux).
@@ -53,7 +54,7 @@ run_job() {
     demos)
       bin=$(env_for demos 3.12 -e ".[dev,demo,scan]") &&
         "$bin/python" -m playwright install chromium >/dev/null &&
-        "$bin/pytest" -q -p no:cacheprovider tests/test_demos.py ;;
+        "$bin/pytest" -q -p no:cacheprovider tests/test_demos.py tests/test_app_page.py ;;
     *)
       echo "unknown job: $job (jobs: ${ALL_JOBS[*]})" >&2; return 2 ;;
   esac

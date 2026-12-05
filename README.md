@@ -45,6 +45,8 @@ Output files are written back into your `--root` folder. Remove the server anyti
 `paperboy uninstall claude-desktop`. Using Cursor, Windsurf, or Claude Code instead? See
 [Connect it to your AI](#connect-it-to-your-ai).
 
+**Rather click than chat?** Paperboy is also an app: see [The app](#the-app).
+
 **What next?** The [tutorials](docs/tutorials.md) walk through each job you can hand to
 your AI (redacting, filling forms, OCR, merging, repairing and more) with a request to try
 and a demo video for each.
@@ -139,6 +141,38 @@ e.g. `"1,3,5-8"`, `"last,1-4"`, `"5-1"`. Existing files are never overwritten un
   `compress_for_email` (with a size in MB), `share_safely` and `check_untrusted_pdf`. Each
   takes a file path and guides the assistant through the right tools in order.
 
+## The app
+
+Paperboy's tools also come as a desktop app, for when you'd rather do the job yourself
+than ask an AI. Every tool is in the menu on the left, and each shows what it needs on
+the right: drop your files on it (or choose them), drag them into order, set the
+options, and click the button. The result is saved as a new file, with **Open** and
+**Show in Finder** beside it.
+
+```bash
+pip install "paperboy-mcp[app]"     # adds pywebview, for the window
+paperboy app                        # opens the app
+```
+
+[Watch the app at work](https://github.com/sudostash/paperboy/releases/download/demo-videos/app.webm):
+two receipts and a photo made into one PDF, three PDFs merged in a new order, and a
+proposal stamped DRAFT.
+
+- **What's in it:** 53 of the tools, in eight groups (Create, Combine & split, Pages,
+  Edit, Protect & privacy, Read & export, Fix & archive, Inspect), with a search box
+  (Cmd/Ctrl+K) to find one. Left out are the tools made for an AI to drive: translating
+  (the AI writes the translation), `view_pages`, `list_pdfs`, `run_pipeline` and
+  `batch_process`. Redacting personal data with a review screen comes later; until
+  then, **Find personal data** and then **Redact** do the job.
+- **Passwords:** drop a locked PDF and a password box appears for it. Passwords you type
+  in the app stay on this computer, so `PAPERBOY_REQUIRE_PASSWORD_REFERENCES` (which keeps
+  passwords out of an AI chat) doesn't apply to it.
+- **The tools behave as they do for an AI:** the same checks, limits and messages, the
+  same `PAPERBOY_*` settings, and the originals are never changed.
+- **macOS first.** The window is WebKit on macOS; pywebview also runs on Windows
+  (WebView2) and Linux (GTK or Qt), untested so far. The tools that need LibreOffice,
+  qpdf, Tesseract or the `scan` extra say so on their screen.
+
 ## Install
 
 Requires Python 3.10+. The quickest path is [`uv`](https://docs.astral.sh/uv/):
@@ -147,6 +181,12 @@ Requires Python 3.10+. The quickest path is [`uv`](https://docs.astral.sh/uv/):
 uvx --from paperboy-mcp paperboy          # run without installing
 # or
 pip install paperboy-mcp
+```
+
+For [the app](#the-app), add the `app` extra (pywebview, for its window):
+
+```bash
+pip install "paperboy-mcp[app]"
 ```
 
 To clean up phone photos of documents (`clean_scans`), add the optional `scan` extra
@@ -251,6 +291,11 @@ All configuration is environment variables. Sensible defaults; nothing is requir
 - **File-size and page-count caps** keep a malicious or runaway PDF from exhausting memory.
 - **Subprocess timeouts** bound every LibreOffice, qpdf, Tesseract and veraPDF call.
 - **No silent overwrites** — a tool refuses to clobber an existing file unless you opt in.
+- **The app serves nothing.** Its page is handed to the window as one document, with a
+  Content-Security-Policy that loads nothing from anywhere, and talks to Python through
+  pywebview's bridge, not a local web server another program could reach. It runs only
+  the tools on its screens, checks every call by the tool's own signature, and opens
+  (with your system's default app) only the files it wrote itself.
 - **Protected stays protected.** Rotating, reordering, splitting, merging, optimizing,
   repairing, flattening, or editing the metadata of a password-protected PDF produces a
   protected output: AES-256, the same user password, and the same permissions. Only
