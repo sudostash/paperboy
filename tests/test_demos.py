@@ -158,7 +158,8 @@ def test_every_tutorial_video_has_a_scenario():
     # A guide never links a video that no scenario records.
     doc = (DEMOS.parent / "docs" / "tutorials.md").read_text(encoding="utf-8")
     linked = re.findall(re.escape(record.RELEASE_URL) + r"([\w-]+)\.webm", doc)
-    assert linked and set(linked) <= set(SCENARIOS)
+    # The app's video is recorded by record_app.py, not from a scenario.
+    assert linked and set(linked) <= set(SCENARIOS) | {"app"}
 
 
 @pytest.mark.parametrize("slug", sorted(SCENARIOS))
@@ -226,8 +227,8 @@ def test_hint_is_none_without_annotations():
 # --------------------------------------------------------------------------- #
 
 
-@pytest.mark.parametrize("slug", sorted(SCENARIOS))
-async def test_scenario_runs_against_real_server(slug, tmp_path):
+def skip_unless_runnable(slug: str) -> None:
+    """Skip a test of *slug*'s scenario when this machine lacks what the scenario needs."""
     types_a_password = any(step.get("answers") for step in SCENARIOS[slug]["steps"])
     if types_a_password and not hasattr(mcp_types, "UrlElicitationCapability"):
         pytest.skip("the client opens the password page through URL-mode elicitation")
@@ -235,6 +236,11 @@ async def test_scenario_runs_against_real_server(slug, tmp_path):
         pytest.skip("OCR needs Tesseract installed")
     if slug == "clean-scans" and importlib.util.find_spec("cv2") is None:
         pytest.skip("clean_scans needs the scan extra (OpenCV)")
+
+
+@pytest.mark.parametrize("slug", sorted(SCENARIOS))
+async def test_scenario_runs_against_real_server(slug, tmp_path):
+    skip_unless_runnable(slug)
     transcript = await record.run_scenario(slug, SCENARIOS[slug], out=tmp_path)
 
     files = tmp_path / slug / "files"
@@ -780,6 +786,7 @@ async def test_viewer_explains_unrecorded_scenario(browser, served):
 
 @pytest.mark.parametrize("slug", sorted(SCENARIOS))
 async def test_viewer_plays_scenario_to_completion(browser, tmp_path, slug):
+    skip_unless_runnable(slug)
     transcript = await record.run_scenario(slug, SCENARIOS[slug], out=tmp_path)
     server = record._serve(tmp_path)
     page = await browser.new_page(viewport=record.VIEWPORT)

@@ -1,0 +1,986 @@
+/* Paperboy's app page: the menu of tools, a form for each built from the catalog Python
+   sends (catalog.py), and the result of a run. Everything it shows is set as text, never
+   as HTML. Python is reached through window.pywebview.api (api.py). */
+"use strict";
+
+(function () {
+  const POPULAR = ["images_to_pdf", "merge_pdfs", "split_pdf", "optimize_pdf",
+                   "rotate_pages", "convert_to_pdf", "redact_pdf", "encrypt_pdf",
+                   "ocr_pdf"];
+  const METADATA = [["title", "Title"], ["author", "Author"], ["subject", "Subject"],
+                    ["keywords", "Keywords"], ["creator", "Created with"],
+                    ["producer", "Made by"]];
+  const LONG_TEXT = 280;          // characters from which a text result gets its own box
+  const MAX_TABLE_ROWS = 300;
+  const MAX_LIST = 30;
+
+  let api = null;
+  let catalog = null;
+  let current = null;             // the screen showing: {screen, widgets, ...}
+  let dropTarget = null;          // the field a file is being dragged over
+  let uid = 0;
+
+  // --- small helpers ---------------------------------------------------------------------
+
+  function h(tag, attrs, ...children) {
+    const el = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs || {})) {
+      if (v === null || v === undefined || v === false) continue;
+      if (k === "class") el.className = v;
+      else if (k === "text") el.textContent = v;
+      else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+      else if (v === true) el.setAttribute(k, "");
+      else el.setAttribute(k, v);
+    }
+    for (const c of children.flat()) {
+      if (c === null || c === undefined || c === false) continue;
+      el.append(c instanceof Node ? c : document.createTextNode(String(c)));
+    }
+    return el;
+  }
+  const id = (base) => `${base}-${++uid}`;
+  const basename = (p) => String(p).split(/[\\/]/).pop();
+  const dirname = (p) => {
+    const s = String(p);
+    const i = Math.max(s.lastIndexOf("/"), s.lastIndexOf("\\"));
+    return i > 0 ? s.slice(0, i) : s;
+  };
+  const sep = (p) => (String(p).includes("\\") && !String(p).includes("/") ? "\\" : "/");
+  const humanize = (key) => {
+    const s = String(key).replace(/_/g, " ");
+    return s.charAt(0).toUpperCase() + s.slice(1);
+  };
+  function size(bytes) {
+    if (bytes < 1024) return `${bytes} bytes`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+    return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+  }
+  function accepts(field, path) {
+    if (!field.accept) return true;
+    const p = String(path).toLowerCase();
+    return field.accept.extensions.some((e) => p.endsWith(e));
+  }
+
+  // --- the menu -----------------------------------------------------------------------
+
+  function renderMenu(filter) {
+    const menu = document.getElementById("menu");
+    menu.replaceChildren();
+    const words = (filter || "").toLowerCase().split(/\s+/).filter(Boolean);
+    let shown = 0;
+    for (const group of catalog.groups) {
+      const screens = catalog.screens.filter((s) => s.group === group).filter((s) => {
+        const hay = `${s.title} ${s.summary} ${s.keywords} ${s.tool}`.toLowerCase();
+        return words.every((w) => hay.includes(w));
+      });
+      if (!screens.length) continue;
+      menu.append(h("h2", { text: group }));
+      for (const s of screens) {
+        menu.append(h("button", {
+          type: "button", "data-tool": s.tool, text: s.title,
+          "aria-current": current && current.screen.tool === s.tool ? "page" : null,
+          onclick: () => show(s.tool),
+        }));
+        shown++;
+      }
+    }
+    if (!shown) menu.append(h("p", { class: "empty", text: "No tool matches." }));
+  }
+
+  function welcome() {
+    current = null;
+    renderMenu(document.getElementById("search").value);
+    const tiles = POPULAR.map((t) => catalog.screens.find((s) => s.tool === t))
+      .filter(Boolean)
+      .map((s) => h("button", { type: "button", onclick: () => show(s.tool) },
+                    h("strong", { text: s.title }), h("span", { text: s.summary })));
+    document.getElementById("screen").replaceChildren(
+      h("div", { class: "welcome" },
+        h("h1", { text: "What would you like to do?" }),
+        h("p", { text: "Choose a tool on the left, or one of these. Your files stay on " +
+                       "this computer, and the originals are never changed: every tool " +
+                       "saves a new file." }),
+        h("div", { class: "tiles" }, tiles)));
+  }
+
+  // --- fields ---------------------------------------------------------------------------
+  // Each widget is {field, el, get() -> value | undefined, error(msg), and optionally
+  // files() (the paths it holds), add(paths) (it takes dropped files), changed(fn)}.
+
+  function fieldShell(field, control, forId) {
+    const label = field.kind === "toggle" ? null
+      : h(forId ? "label" : "div", { class: `label${field.required ? " required" : ""}`,
+                                     for: forId, text: field.label });
+    const err = h("div", { class: "error", role: "alert", id: id("error"), hidden: true });
+    const help = field.help && field.kind !== "toggle"
+      ? h("div", { class: "help", id: id("help"), text: field.help }) : null;
+    const el = h("div", { class: "field", "data-field": field.name }, label, control, help, err);
+    // The input says what its help and its error are, for screen readers.
+    const input = forId ? control.querySelector(`#${forId}`) || control : null;
+    if (input) input.setAttribute("aria-describedby", [help && help.id, err.id].filter(Boolean).join(" "));
+    return {
+      el,
+      error(msg) {
+        err.hidden = !msg;
+        err.textContent = msg || "";
+        if (input) input.toggleAttribute("aria-invalid", !!msg);
+      },
+    };
+  }
+
+  function listeners() {
+    const fns = [];
+    return { on: (fn) => fns.push(fn), fire: (...a) => fns.forEach((fn) => fn(...a)) };
+  }
+
+  function fileCard(info, field, extra) {
+    const thumb = h("div", { class: "thumb", "aria-hidden": "true",
+                             text: info.kind === "pdf" ? "PDF" : "" });
+    const details = [];
+    if (info.error) details.push(info.error);
+    else {
+      if (info.pages !== null && info.pages !== undefined)
+        details.push(`${info.pages} page${info.pages === 1 ? "" : "s"}`);
+      details.push(size(info.size));
+      if (info.encrypted) details.push(info.pages === null
+        ? "locked: type its password below" : "password protected");
+    }
+    const card = h("li", { class: "file" }, extra.before || null, thumb,
+      h("div", { class: "meta" },
+        h("div", { class: "name", title: info.path, text: info.name || basename(info.path) }),
+        h("div", { class: `detail${info.error ? " bad" : ""}`, text: details.join(" · ") })),
+      extra.after || null);
+    if (!info.error && !info.pending) loadThumb(thumb, info, null);
+    return card;
+  }
+
+  // Previews are made a few at a time, and each once: a list redrawn reuses them.
+  const THUMBS_AT_ONCE = 3;
+  const thumbQueue = [];
+  let thumbsRunning = 0;
+
+  function loadThumb(box, info, password) {
+    const show = (url) => { if (url) box.replaceChildren(h("img", { src: url, alt: "" })); };
+    if (info.thumb && !password) { show(info.thumb); return; }
+    thumbQueue.push(() => api.thumbnail(info.path, password).then((url) => {
+      if (url) info.thumb = url;
+      show(url);
+    }).catch(() => {}));
+    pumpThumbs();
+  }
+
+  function pumpThumbs() {
+    while (thumbsRunning < THUMBS_AT_ONCE && thumbQueue.length) {
+      thumbsRunning++;
+      thumbQueue.shift()().finally(() => { thumbsRunning--; pumpThumbs(); });
+    }
+  }
+
+  function fileWidget(field) {
+    const inputId = id("file");
+    const changes = listeners();
+    let info = null;
+    const zone = h("div", { class: "drop", "data-drop": field.name });
+    const shell = fieldShell(field, zone, null);
+    function render() {
+      if (!info) {
+        zone.replaceChildren(
+          h("div", { text: `Drop ${field.accept ? field.accept.one : "a file"} here` }),
+          h("button", { type: "button", class: "btn", id: inputId,
+                        onclick: choose, text: "Choose…" }));
+        return;
+      }
+      const card = fileCard(info, field, {
+        after: h("div", { class: "row" },
+          h("button", { type: "button", class: "btn small", onclick: choose, text: "Change…" }),
+          h("button", { type: "button", class: "icon-btn", "aria-label": `Remove ${info.name}`,
+                        title: "Remove", onclick: () => set(null), text: "✕" })),
+      });
+      zone.replaceChildren(h("ul", { class: "files" }, card));
+    }
+    async function set(path) {
+      shell.error(null);
+      if (!path) { info = null; render(); changes.fire(); return; }
+      if (!accepts(field, path)) {
+        shell.error(`Choose ${field.accept.one} (${field.accept.extensions.join(", ")})`);
+        return;
+      }
+      info = { path, name: basename(path), size: 0, pages: null, kind: "", pending: true };
+      render();
+      const got = await api.file_info(path);
+      info = got.error ? { path, name: basename(path), error: got.error } : got;
+      render();
+      changes.fire();
+    }
+    async function choose() {
+      const paths = await api.choose_files(acceptKey(field), false).catch(() => []);
+      if (Array.isArray(paths) && paths.length) set(paths[0]);
+    }
+    render();
+    return {
+      field, el: shell.el, error: shell.error, changed: changes.on,
+      get: () => (info ? info.path : undefined),
+      files: () => (info && !info.error ? [info] : []),
+      add: (paths) => set(paths[0]),
+      refreshThumb: (password) => {
+        const box = zone.querySelector(".thumb");
+        if (box && info) loadThumb(box, info, password);
+      },
+    };
+  }
+
+  const acceptKey = (field) => (field.accept ? field.accept.key : "");
+
+  function filesWidget(field) {
+    const changes = listeners();
+    let items = [];               // file infos, in order
+    let dragFrom = null;
+    const list = h("ul", { class: "files", "aria-label": field.label });
+    const zone = h("div", { class: "drop", "data-drop": field.name },
+      h("div", { text: `Drop ${field.accept ? field.accept.many : "files"} here` }),
+      h("button", { type: "button", class: "btn", onclick: choose, text: "Add files…" }));
+    const shell = fieldShell(field, h("div", {}, list, zone), null);
+
+    function move(from, to) {
+      if (to < 0 || to >= items.length || from === to) return;
+      const [it] = items.splice(from, 1);
+      items.splice(to, 0, it);
+      render();
+      changes.fire();
+      const btn = list.children[to] && list.children[to].querySelector(".grip");
+      if (btn) btn.focus();
+    }
+    function render() {
+      list.replaceChildren(...items.map((info, i) => {
+        const card = fileCard(info, field, {
+          before: h("span", { class: "num", text: `${i + 1}` }),
+          after: h("div", { class: "row" },
+            h("button", { type: "button", class: "icon-btn", "aria-label": `Move ${info.name} up`,
+                          title: "Move up", disabled: i === 0, onclick: () => move(i, i - 1),
+                          text: "↑" }),
+            h("button", { type: "button", class: "icon-btn",
+                          "aria-label": `Move ${info.name} down`, title: "Move down",
+                          disabled: i === items.length - 1, onclick: () => move(i, i + 1),
+                          text: "↓" }),
+            h("button", { type: "button", class: "icon-btn", "aria-label": `Remove ${info.name}`,
+                          title: "Remove", onclick: () => { items.splice(i, 1); render(); changes.fire(); },
+                          text: "✕" })),
+        });
+        const grip = h("span", { class: "grip", "aria-hidden": "true", text: "⠿" });
+        card.prepend(grip);
+        card.draggable = true;
+        card.addEventListener("dragstart", (e) => {
+          dragFrom = i;
+          card.classList.add("dragging");
+          e.dataTransfer.effectAllowed = "move";
+          e.dataTransfer.setData("text/plain", String(i));
+        });
+        card.addEventListener("dragend", () => { dragFrom = null; card.classList.remove("dragging"); });
+        card.addEventListener("dragover", (e) => {
+          if (dragFrom === null) return;
+          e.preventDefault();
+          card.classList.add("target");
+        });
+        card.addEventListener("dragleave", () => card.classList.remove("target"));
+        card.addEventListener("drop", (e) => {
+          if (dragFrom === null) return;
+          e.preventDefault();
+          card.classList.remove("target");
+          move(dragFrom, i);
+        });
+        return card;
+      }));
+    }
+    async function add(paths) {
+      shell.error(null);
+      const bad = paths.filter((p) => !accepts(field, p));
+      if (bad.length) shell.error(`Not ${field.accept.many}: ${bad.map(basename).join(", ")}`);
+      const good = paths.filter((p) => accepts(field, p) && !items.some((it) => it.path === p));
+      // Keep the order they came in: the Finder gives them sorted by name.
+      good.sort((a, b) => basename(a).localeCompare(basename(b), undefined, { numeric: true }));
+      const placeholders = good.map((p) => ({ path: p, name: basename(p), size: 0, pages: null,
+                                              pending: true }));
+      items.push(...placeholders);
+      render();
+      const infos = await Promise.all(good.map((p) => api.file_info(p)));
+      infos.forEach((got, n) => {
+        const at = items.indexOf(placeholders[n]);
+        if (at >= 0) items[at] = got.error ? { path: good[n], name: basename(good[n]), error: got.error } : got;
+      });
+      render();
+      changes.fire();
+    }
+    async function choose() {
+      const paths = await api.choose_files(acceptKey(field), true).catch(() => []);
+      if (Array.isArray(paths) && paths.length) add(paths);
+    }
+    return {
+      field, el: shell.el, error: shell.error, changed: changes.on,
+      get: () => (items.length ? items.map((it) => it.path) : undefined),
+      files: () => items.filter((it) => !it.error),
+      add,
+    };
+  }
+
+  function saveWidget(field, screen) {
+    const inputId = id("save");
+    let touched = false;
+    const input = h("input", { class: "input", id: inputId, type: "text", spellcheck: "false",
+                               placeholder: field.required ? "" : "Next to the original",
+                               oninput: () => { touched = true; } });
+    const shell = fieldShell(field, h("div", { class: "row" }, input,
+      h("button", { type: "button", class: "btn", onclick: choose, text: "Choose…" })), inputId);
+    function firstInput() {
+      for (const w of current.widgets) {
+        if (w.files && w.files().length) return w.files()[0].path;
+      }
+      return "";
+    }
+    async function choose() {
+      const near = input.value || firstInput();
+      const picked = await api.choose_save(input.value ? basename(input.value) : (field.of || suggestion()), near)
+        .catch(() => null);
+      if (typeof picked === "string" && picked) { input.value = picked; touched = true; }
+    }
+    function suggestion() {
+      const first = firstInput();
+      if (!first) return "result.pdf";
+      const stem = basename(first).replace(/\.[^.]+$/, "");
+      const ext = screen.tool === "export_markdown" ? ".md" : ".pdf";
+      return `${stem}_${screen.action.toLowerCase().replace(/[^a-z]+/g, "-").replace(/-$/, "")}${ext}`;
+    }
+    return {
+      field, el: shell.el, error: shell.error,
+      get: () => (input.value.trim() ? input.value.trim() : undefined),
+      // A required output gets a name next to the first input, until the user picks one.
+      suggest: () => {
+        if (!field.required || touched) return;
+        const first = firstInput();
+        input.value = first ? dirname(first) + sep(first) + (field.of || suggestion()) : "";
+      },
+    };
+  }
+
+  function folderWidget(field) {
+    const inputId = id("folder");
+    const input = h("input", { class: "input", id: inputId, type: "text", spellcheck: "false",
+                               placeholder: "A new folder next to the original" });
+    const shell = fieldShell(field, h("div", { class: "row" }, input,
+      h("button", { type: "button", class: "btn", text: "Choose…", onclick: async () => {
+        const picked = await api.choose_folder().catch(() => null);
+        if (typeof picked === "string" && picked) input.value = picked;
+      } })), inputId);
+    return { field, el: shell.el, error: shell.error,
+             get: () => (input.value.trim() ? input.value.trim() : undefined) };
+  }
+
+  function textWidget(field, type) {
+    const inputId = id(field.name);
+    const attrs = { class: "input", id: inputId, placeholder: field.placeholder || null,
+                    spellcheck: "false", autocomplete: "off" };
+    let input;
+    if (type === "longtext" || type === "lines") {
+      input = h("textarea", attrs);
+    } else {
+      input = h("input", Object.assign(attrs, { type: type === "number" || type === "integer" ? "number" : "text",
+                                                min: field.min, max: field.max,
+                                                step: type === "integer" ? 1 : (field.step || "any") }));
+      if (type === "number" || type === "integer" || type === "pages") input.classList.add("short");
+      if (type === "pages") input.style.maxWidth = "320px";
+    }
+    if (field.default !== undefined && type !== "lines") input.value = field.default;
+    const shell = fieldShell(field, input, inputId);
+    return {
+      field, el: shell.el, error: shell.error, input,
+      get() {
+        const raw = input.value;
+        if (type === "lines") {
+          const lines = raw.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+          return lines.length ? lines : undefined;
+        }
+        if (!raw.trim()) return undefined;
+        if (type === "number") {
+          const n = Number(raw);
+          if (!Number.isFinite(n)) throw new Error("Enter a number");
+          return n;
+        }
+        if (type === "integer") {
+          const n = Number(raw);
+          if (!Number.isInteger(n)) throw new Error("Enter a whole number");
+          return n;
+        }
+        return type === "longtext" ? raw : raw.trim();
+      },
+    };
+  }
+
+  function integersWidget(field) {
+    const w = textWidget(field, "text");
+    return Object.assign(w, {
+      get() {
+        const raw = w.input.value.trim();
+        if (!raw) return undefined;
+        const nums = raw.split(/[\s,;]+/).filter(Boolean).map(Number);
+        if (nums.some((n) => !Number.isInteger(n) || n < 0)) throw new Error("Enter page numbers separated by commas");
+        return nums;
+      },
+    });
+  }
+
+  function toggleWidget(field) {
+    const inputId = id(field.name);
+    const box = h("input", { type: "checkbox", id: inputId });
+    box.checked = field.default === true;
+    const label = h("label", { class: "check", for: inputId }, box,
+      h("span", {}, field.label, field.help ? h("div", { class: "help", text: field.help }) : null));
+    const shell = fieldShell(field, label, null);
+    // Sent only when it differs from the tool's default, so the tool's own default holds.
+    return { field, el: shell.el, error: shell.error, box,
+             get: () => (box.checked === (field.default === true) ? undefined : box.checked) };
+  }
+
+  function choiceWidget(field) {
+    const inputId = id(field.name);
+    const select = h("select", { class: "input short", id: inputId });
+    select.style.maxWidth = "320px";
+    const hasDefault = field.default !== undefined;
+    if (!hasDefault) select.append(h("option", { value: "", text: field.required ? "Choose…" : "—" }));
+    field.options.forEach((o, i) => {
+      const opt = h("option", { value: String(i), text: o.label });
+      if (hasDefault && o.value === field.default) opt.selected = true;
+      select.append(opt);
+    });
+    const shell = fieldShell(field, select, inputId);
+    return {
+      field, el: shell.el, error: shell.error, select,
+      get() {
+        if (select.value === "") return undefined;
+        const v = field.options[Number(select.value)].value;
+        return hasDefault && v === field.default ? undefined : v;
+      },
+    };
+  }
+
+  function checksWidget(field) {
+    const boxes = field.options.map((o) => {
+      const boxId = id(field.name);
+      const box = h("input", { type: "checkbox", id: boxId, value: o.value });
+      return { box, el: h("label", { class: "check", for: boxId }, box, h("span", { text: o.label })) };
+    });
+    const shell = fieldShell(field, h("div", { class: "checks", role: "group",
+                                                "aria-label": field.label },
+                                         boxes.map((b) => b.el)), null);
+    return { field, el: shell.el, error: shell.error,
+             get() {
+               const on = field.options.filter((o, i) => boxes[i].box.checked).map((o) => o.value);
+               return on.length ? on : undefined;
+             } };
+  }
+
+  function passwordWidget(field, linked) {
+    const inputId = id("password");
+    const input = h("input", { class: "input", id: inputId, type: "password",
+                               autocomplete: "off", spellcheck: "false" });
+    input.style.maxWidth = "320px";
+    const shell = fieldShell(field, input, inputId);
+    function update() {
+      const locked = linked && linked.files().some((f) => f.encrypted);
+      shell.el.hidden = !(field.required || locked);
+    }
+    if (linked) {
+      linked.changed(update);
+      input.addEventListener("change", () => {
+        if (linked.refreshThumb) linked.refreshThumb(input.value);
+      });
+    }
+    update();
+    return { field, el: shell.el, error: shell.error, input,
+             get: () => (!shell.el.hidden && input.value ? input.value : undefined) };
+  }
+
+  function newPasswordWidget(field) {
+    const a = id("pw"), b = id("pw");
+    const first = h("input", { class: "input", id: a, type: "password", autocomplete: "new-password" });
+    const again = h("input", { class: "input", id: b, type: "password", autocomplete: "new-password",
+                               "aria-label": `${field.label}, again` });
+    const shell = fieldShell(field, h("div", { class: "row" }, first, again), a);
+    again.placeholder = "Type it again";
+    return { field, el: shell.el, error: shell.error,
+             get() {
+               if (!first.value && !again.value) return undefined;
+               if (first.value !== again.value) throw new Error("The two passwords are different");
+               return first.value;
+             } };
+  }
+
+  function marginsWidget(field) {
+    const sides = ["Top", "Right", "Bottom", "Left"].map((side) => {
+      const boxId = id("margin");
+      const input = h("input", { class: "input", id: boxId, type: "number", min: 0, step: "any", value: "0" });
+      return { input, el: h("div", {}, h("label", { for: boxId, text: side }), input) };
+    });
+    const shell = fieldShell(field, h("div", { class: "margins" }, sides.map((s) => s.el)), null);
+    return { field, el: shell.el, error: shell.error,
+             get() {
+               const nums = sides.map((s) => Number(s.input.value || 0));
+               if (nums.some((n) => !Number.isFinite(n) || n < 0)) throw new Error("Margins are numbers, 0 or more");
+               return nums.every((n) => n === 0) ? undefined : nums;
+             } };
+  }
+
+  function rowsWidget(field) {
+    const body = h("tbody");
+    const rows = [];
+    function addRow() {
+      const cells = field.columns.map((col) => {
+        let w;
+        if (col.kind === "choice") w = choiceWidget(Object.assign({}, col, { required: false }));
+        else w = textWidget(col, col.kind === "integer" ? "integer" : "text");
+        const control = w.select || w.input;
+        control.setAttribute("aria-label", col.label);
+        control.classList.remove("short");
+        return { col, w, control };
+      });
+      const tr = h("tr", {}, cells.map((c) => h("td", {}, c.control)),
+        h("td", {}, h("button", { type: "button", class: "icon-btn", "aria-label": "Remove this row",
+                                  title: "Remove", onclick: () => {
+                                    rows.splice(rows.indexOf(row), 1);
+                                    tr.remove();
+                                    if (!rows.length) addRow();
+                                  }, text: "✕" })));
+      const row = { tr, cells };
+      rows.push(row);
+      body.append(tr);
+      const firstControl = cells[0].control;
+      return firstControl;
+    }
+    const table = h("table", { class: "rows" },
+      h("thead", {}, h("tr", {}, field.columns.map((c) => h("th", { title: c.help || null, text: c.label })),
+                       h("th", {}))), body);
+    addRow();
+    const shell = fieldShell(field, h("div", {}, table,
+      h("button", { type: "button", class: "btn small", text: "+ Add a row",
+                    onclick: () => addRow().focus() })), null);
+    return { field, el: shell.el, error: shell.error,
+             get() {
+               const out = [];
+               for (const row of rows) {
+                 const obj = {};
+                 for (const c of row.cells) {
+                   const v = c.w.get();
+                   if (v !== undefined) obj[c.col.name] = v;
+                 }
+                 if (!Object.keys(obj).length) continue;
+                 for (const c of row.cells) {
+                   if (c.col.required && obj[c.col.name] === undefined) {
+                     // A row's choice keeps its first option unless changed.
+                     if (c.col.kind === "choice") obj[c.col.name] = c.col.options[0].value;
+                     else throw new Error(`Each row needs ${c.col.label.toLowerCase()}`);
+                   }
+                 }
+                 out.push(obj);
+               }
+               return out.length || field.empty ? out : undefined;
+             } };
+  }
+
+  function metadataWidget(field, linked, password) {
+    let original = {};
+    let reading = 0;                  // only the latest reading of the file counts
+    const inputs = METADATA.map(([key, label]) => {
+      const boxId = id(key);
+      const input = h("input", { class: "input", id: boxId, type: "text" });
+      return { key, input, el: h("div", { class: "field" }, h("label", { for: boxId, text: label }), input) };
+    });
+    const shell = fieldShell(field, h("div", {}, inputs.map((i) => i.el)), null);
+    async function load() {
+      const f = linked.files()[0];
+      const mine = ++reading;
+      original = {};
+      inputs.forEach((i) => { i.input.value = ""; });
+      if (!f) return;
+      const reply = await api.run("get_metadata", { input_path: f.path,
+                                                    password: password && password.get() || null });
+      if (mine !== reading || reply.error || !reply.result) return;
+      const meta = reply.result.metadata || {};
+      for (const i of inputs) {
+        const v = meta[i.key];
+        if (typeof v === "string") { i.input.value = v; original[i.key] = v; }
+      }
+    }
+    linked.changed(load);
+    return { field, el: shell.el, error: shell.error,
+             get() {
+               const out = {};
+               for (const i of inputs) {
+                 if (i.input.value !== (original[i.key] || "")) out[i.key] = i.input.value;
+               }
+               return Object.keys(out).length ? out : undefined;
+             } };
+  }
+
+  function formValuesWidget(field, linked, password) {
+    const box = h("div", {}, h("p", { class: "muted", text: "Choose a PDF to see its fields." }));
+    const shell = fieldShell(field, box, null);
+    let controls = [];
+    let reading = 0;                  // only the latest reading of the file counts
+    async function load() {
+      const mine = ++reading;
+      controls = [];
+      const f = linked.files()[0];
+      if (!f) { box.replaceChildren(h("p", { class: "muted", text: "Choose a PDF to see its fields." })); return; }
+      box.replaceChildren(h("p", { class: "muted", text: "Reading the form…" }));
+      const reply = await api.form_fields(f.path, password && password.get() || null);
+      if (mine !== reading) return;
+      const built = [];
+      if (reply.error) { box.replaceChildren(h("p", { class: "error", text: reply.error })); return; }
+      const fields = reply.result.fields.filter((x) => x.type !== "signature" && x.type !== "button" && x.type !== "other");
+      if (!fields.length) { box.replaceChildren(h("p", { class: "muted", text: "This PDF has no fields to fill in." })); return; }
+      box.replaceChildren(...fields.map((ff) => {
+        const ctlId = id("ff");
+        let control, read;
+        if (ff.type === "checkbox") {
+          control = h("input", { type: "checkbox", id: ctlId });
+          control.checked = !!ff.value && ff.value !== "Off";
+          read = () => control.checked;
+          const was = control.checked;
+          built.push({ name: ff.name, changed: () => control.checked !== was, read });
+          return h("div", { class: "field" }, h("label", { class: "check", for: ctlId }, control,
+                                                h("span", { text: ff.name })));
+        }
+        if (ff.type === "radio" || ff.type === "choice") {
+          control = h("select", { class: "input", id: ctlId, disabled: ff.read_only });
+          if (ff.type === "radio") control.append(h("option", { value: "Off", text: "(none)" }));
+          ff.options.forEach((o, i) => control.append(h("option", { value: o, text: ff.option_labels[i] || o })));
+          if (ff.value) control.value = ff.value;
+        } else {
+          control = h("input", { class: "input", id: ctlId, type: "text", disabled: ff.read_only,
+                                 maxlength: ff.max_length || null });
+          control.value = ff.value || "";
+        }
+        const was = control.value;
+        read = () => control.value;
+        built.push({ name: ff.name, changed: () => control.value !== was, read });
+        return h("div", { class: "field" },
+          h("label", { for: ctlId, class: ff.required ? "required" : null, text: ff.name }), control,
+          ff.page ? h("div", { class: "help", text: `Page ${ff.page}` }) : null);
+      }));
+      controls = built;
+    }
+    linked.changed(load);
+    if (password) password.input.addEventListener("change", load);
+    return { field, el: shell.el, error: shell.error,
+             get() {
+               // A field may be named anything, "__proto__" included.
+               const out = Object.create(null);
+               for (const c of controls) if (c.changed()) out[c.name] = c.read();
+               return Object.keys(out).length ? out : undefined;
+             } };
+  }
+
+  function buildWidget(field, screen, built) {
+    const linked = field.of ? built.find((w) => w.field.name === field.of) : null;
+    const password = built.find((w) => w.field.kind === "password" && w.field.of === field.of);
+    switch (field.kind) {
+      case "file": return fileWidget(field);
+      case "files": return filesWidget(field);
+      case "save": return saveWidget(field, screen);
+      case "folder": return folderWidget(field);
+      case "pages": case "text": case "longtext": case "number": case "integer": case "lines":
+        return textWidget(field, field.kind);
+      case "integers": return integersWidget(field);
+      case "toggle": return toggleWidget(field);
+      case "choice": return choiceWidget(field);
+      case "checks": return checksWidget(field);
+      case "password": return passwordWidget(field, linked);
+      case "newpassword": return newPasswordWidget(field);
+      case "margins": return marginsWidget(field);
+      case "rows": return rowsWidget(field);
+      case "metadata": return metadataWidget(field, built.find((w) => w.field.name === "input_path"),
+                                              built.find((w) => w.field.name === "password"));
+      case "formvalues": return formValuesWidget(field, linked,
+                                                 built.find((w) => w.field.kind === "password" && w.field.of === field.of) || password);
+      default: throw new Error(`Unknown field kind ${field.kind}`);
+    }
+  }
+
+  // --- a tool's screen ----------------------------------------------------------------
+
+  function show(tool) {
+    const screen = catalog.screens.find((s) => s.tool === tool);
+    if (!screen) return;
+    const widgets = [];
+    // Passwords go after the files they open, but are built first where a field reads them.
+    const order = screen.fields.slice().sort((a, b) =>
+      (a.kind === "formvalues" || a.kind === "metadata") - (b.kind === "formvalues" || b.kind === "metadata"));
+    for (const f of order) widgets.push(buildWidget(f, screen, widgets));
+    widgets.sort((a, b) => screen.fields.indexOf(a.field) - screen.fields.indexOf(b.field));
+    current = { screen, widgets };
+    renderMenu(document.getElementById("search").value);
+
+    const main = widgets.filter((w) => !w.field.advanced).map((w) => w.el);
+    const more = widgets.filter((w) => w.field.advanced).map((w) => w.el);
+    const replaceId = id("replace");
+    const replace = h("input", { type: "checkbox", id: replaceId });
+    const runBtn = h("button", { type: "button", class: "btn primary", text: screen.action, onclick: run });
+    const status = h("div", { class: "status", "aria-live": "polite" });
+    current.replace = replace;
+    current.runBtn = runBtn;
+    current.status = status;
+    for (const w of widgets) if (w.changed) w.changed(() => widgets.forEach((x) => x.suggest && x.suggest()));
+
+    document.getElementById("screen").replaceChildren(...[
+      h("h1", { text: screen.title }),
+      h("p", { class: "summary", text: screen.summary }),
+      screen.needs ? h("p", { class: "needs", text: `Needs ${screen.needs}.` }) : null,
+      h("div", { class: "card" }, main,
+        more.length ? h("details", { class: "more" }, h("summary", { text: "More options" }), more) : null),
+      h("div", { class: "actions" },
+        screen.replaceable ? h("label", { class: "check", for: replaceId }, replace,
+                               h("span", { text: "Replace files that already exist" })) : null,
+        runBtn),
+      status].filter(Boolean));
+    // The screen takes the focus, so a screen reader starts at its title and Tab goes on
+    // to its first field.
+    const mainEl = document.getElementById("main");
+    mainEl.scrollTop = 0;
+    mainEl.focus({ preventScroll: true });
+  }
+
+  function collect() {
+    const args = {};
+    let ok = true;
+    for (const w of current.widgets) {
+      w.error(null);
+      let v;
+      try { v = w.get(); } catch (e) { w.error(e.message); ok = false; continue; }
+      if (v === undefined) {
+        if (w.field.required && !w.el.hidden) { w.error("Required"); ok = false; }
+        continue;
+      }
+      args[w.field.name] = v;
+    }
+    if (current.screen.replaceable && current.replace.checked) args.overwrite = true;
+    if (!ok) {
+      const err = document.querySelector("#screen .error:not([hidden])");
+      if (err) {
+        const details = err.closest("details");
+        if (details) details.open = true;
+        err.closest(".field").scrollIntoView({ block: "center" });
+      }
+    }
+    return ok ? args : null;
+  }
+
+  async function run() {
+    if (!current || current.runBtn.disabled) return;   // one run at a time
+    const args = collect();
+    if (!args) return;
+    const { screen, runBtn, status } = current;
+    const here = current;
+    runBtn.disabled = true;
+    status.replaceChildren(h("div", { class: "working" }, h("span", { class: "spinner", "aria-hidden": "true" }),
+                             h("span", { text: "Working…" })));
+    let reply;
+    try { reply = await api.run(screen.tool, args); }
+    catch (e) { reply = { error: "Paperboy couldn't run this tool" }; }
+    if (current !== here) return;          // the user moved on to another tool
+    runBtn.disabled = false;
+    status.replaceChildren(reply.error ? failure(reply.error) : success(reply.result, screen));
+    status.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+
+  // --- results --------------------------------------------------------------------------
+
+  function failure(message) {
+    return h("div", { class: "callout bad", role: "alert" },
+             h("h2", { text: "That didn't work" }), h("div", { text: message }));
+  }
+
+  function savedRow(path, isFolder) {
+    return h("div", { class: "saved" },
+      h("code", { text: path }),
+      h("button", { type: "button", class: "btn small", text: isFolder ? "Open folder" : "Open",
+                    onclick: () => api.open(path) }),
+      h("button", { type: "button", class: "btn small", text: "Show in Finder",
+                    onclick: () => api.reveal(path) }));
+  }
+
+  function success(result, screen) {
+    if (result === null || typeof result !== "object") {
+      return h("div", { class: "callout good" }, h("h2", { text: "Done" }), h("div", { text: String(result) }));
+    }
+    const head = [];
+    if (typeof result.output === "string") head.push(h("div", {}, "Saved as:"), savedRow(result.output, false));
+    if (typeof result.output_dir === "string") head.push(h("div", {}, "Saved in:"), savedRow(result.output_dir, true));
+    const skip = new Set(["output", "output_dir", "path", "pictures"]);
+    const body = details(result, skip);
+    const pics = Array.isArray(result.pictures) && result.pictures.length
+      ? [h("h3", { text: "What changed" }),
+         h("div", { class: "pictures" }, result.pictures.map((src, i) =>
+           h("img", { src, alt: `Differences, picture ${i + 1}` })))]
+      : [];
+    return h("div", {},
+      h("div", { class: "callout good" }, h("h2", { text: head.length ? "Done" : "Here's what Paperboy found" }), head),
+      h("div", { class: "details" }, body, pics));
+  }
+
+  function isScalar(v) { return v === null || ["string", "number", "boolean"].includes(typeof v); }
+
+  function scalarText(v, key) {
+    if (v === null) return "—";
+    if (typeof v === "boolean") return v ? "Yes" : "No";
+    if (typeof v === "number") return /bytes$/.test(key || "") ? size(v) : v.toLocaleString();
+    return String(v);
+  }
+
+  function details(obj, skip) {
+    const dl = h("dl");
+    const sections = [];
+    for (const [key, v] of Object.entries(obj)) {
+      if (skip && skip.has(key)) continue;
+      if (typeof v === "string" && (v.length > LONG_TEXT || v.includes("\n"))) {
+        sections.push(h("h3", { text: humanize(key) }), textBox(v));
+      } else if (isScalar(v)) {
+        dl.append(h("dt", { text: humanize(key) }), h("dd", { text: scalarText(v, key) }));
+      } else if (Array.isArray(v)) {
+        if (!v.length) { dl.append(h("dt", { text: humanize(key) }), h("dd", { class: "muted", text: "None" })); continue; }
+        if (v.every(isScalar)) {
+          const shown = v.slice(0, MAX_LIST).map((x) => (typeof x === "string" && /[\\/]/.test(x) ? basename(x) : scalarText(x)));
+          const more = v.length > MAX_LIST ? ` and ${v.length - MAX_LIST} more` : "";
+          dl.append(h("dt", { text: humanize(key) }), h("dd", { text: shown.join(", ") + more }));
+        } else {
+          sections.push(h("h3", { text: `${humanize(key)} (${v.length})` }), table(v));
+        }
+      } else {
+        sections.push(h("h3", { text: humanize(key) }), details(v));
+      }
+    }
+    return h("div", {}, dl.children.length ? dl : null, sections);
+  }
+
+  function table(rows) {
+    const cols = [];
+    for (const r of rows.slice(0, 50)) {
+      if (r && typeof r === "object" && !Array.isArray(r)) {
+        for (const k of Object.keys(r)) if (!cols.includes(k)) cols.push(k);
+      }
+    }
+    if (!cols.length) return textBox(JSON.stringify(rows, null, 2));
+    const cell = (v, key) => {
+      if (isScalar(v)) {
+        const s = scalarText(v, key);
+        return typeof v === "string" && /[\\/]/.test(v) && key === "file" ? basename(v) : s;
+      }
+      if (Array.isArray(v) && v.every(isScalar)) return v.map((x) => scalarText(x)).join(", ");
+      const s = JSON.stringify(v);
+      return s.length > 160 ? s.slice(0, 157) + "…" : s;
+    };
+    const body = rows.slice(0, MAX_TABLE_ROWS).map((r) =>
+      h("tr", {}, cols.map((c) => h("td", { text: cell(r ? r[c] : null, c) }))));
+    return h("div", {},
+      h("div", { class: "table-wrap" }, h("table", { class: "result-table" },
+        h("thead", {}, h("tr", {}, cols.map((c) => h("th", { text: humanize(c) })))),
+        h("tbody", {}, body))),
+      rows.length > MAX_TABLE_ROWS ? h("p", { class: "muted", text: `Showing the first ${MAX_TABLE_ROWS} of ${rows.length}.` }) : null);
+  }
+
+  function textBox(text) {
+    const pre = h("pre", { tabindex: "0", text });
+    const btn = h("button", { type: "button", class: "btn small", text: "Copy", onclick: () => {
+      const done = () => { btn.textContent = "Copied"; setTimeout(() => { btn.textContent = "Copy"; }, 1500); };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(done, () => { selectCopy(pre); done(); });
+      } else { selectCopy(pre); done(); }
+    } });
+    return h("div", { class: "text-out" }, pre, btn);
+  }
+
+  function selectCopy(el) {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+    try { document.execCommand("copy"); } catch (e) { /* the text stays selected to copy */ }
+  }
+
+  // --- files dragged in from the Finder ----------------------------------------------
+  // The page learns only names; Python learns the paths and calls paperboy.dropped.
+
+  function takers() {
+    return current ? current.widgets.filter((w) => w.add) : [];
+  }
+
+  function dropped(paths) {
+    document.body.classList.remove("dragging");
+    const all = takers();
+    if (!all.length) {
+      // Dropped on the welcome page: open the tool that takes them.
+      const pdfs = paths.every((p) => /\.pdf$/i.test(p));
+      const imgs = paths.every((p) => /\.(png|jpe?g|gif|bmp|tiff?|webp)$/i.test(p));
+      show(pdfs ? (paths.length > 1 ? "merge_pdfs" : "pdf_info") : imgs ? "images_to_pdf" : "convert_to_pdf");
+      if (!takers().length) return;
+      return dropped(paths);
+    }
+    let target = all.find((w) => w.field.name === dropTarget);
+    if (!target) target = all.find((w) => w.field.kind === "files") ||
+                          all.find((w) => w.files().length === 0) || all[0];
+    dropTarget = null;
+    target.add(target.field.kind === "files" ? paths : paths.slice(0, 1));
+  }
+
+  function watchDrags() {
+    let depth = 0;
+    const external = (e) => e.dataTransfer && Array.from(e.dataTransfer.types || []).includes("Files");
+    document.addEventListener("dragenter", (e) => {
+      if (!external(e)) return;
+      depth++;
+      document.body.classList.add("dragging");
+    });
+    document.addEventListener("dragleave", (e) => {
+      if (!external(e)) return;
+      if (--depth <= 0) { depth = 0; document.body.classList.remove("dragging"); }
+    });
+    document.addEventListener("dragover", (e) => {
+      e.preventDefault();               // nothing dropped here may open in the window
+      if (!external(e)) return;
+      const zone = e.target.closest && e.target.closest("[data-drop]");
+      document.querySelectorAll(".drop.over").forEach((z) => z !== zone && z.classList.remove("over"));
+      if (zone) { zone.classList.add("over"); dropTarget = zone.getAttribute("data-drop"); }
+    });
+    document.addEventListener("drop", (e) => {
+      e.preventDefault();               // a dropped link or page must not open in the window
+      depth = 0;
+      document.body.classList.remove("dragging");
+      document.querySelectorAll(".drop.over").forEach((z) => z.classList.remove("over"));
+    });
+  }
+
+  // --- start ----------------------------------------------------------------------------
+
+  async function start() {
+    api = window.pywebview.api;
+    catalog = await api.catalog();
+    document.getElementById("version").textContent = `Version ${catalog.version}`;
+    const search = document.getElementById("search");
+    search.addEventListener("input", () => renderMenu(search.value));
+    search.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();             // or the key goes on to what gets the focus
+        const first = document.querySelector("#menu button");
+        if (first) first.click();
+      }
+    });
+    document.addEventListener("keydown", (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key === "k") { e.preventDefault(); search.focus(); search.select(); }
+      if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && current) { e.preventDefault(); run(); }
+    });
+    watchDrags();
+    welcome();
+  }
+
+  window.paperboy = { dropped, show, welcome };
+  if (window.pywebview && window.pywebview.api && window.pywebview.api.catalog) start();
+  else window.addEventListener("pywebviewready", start, { once: true });
+})();

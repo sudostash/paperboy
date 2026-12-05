@@ -1,0 +1,699 @@
+"""The desktop app's page, in a real browser: the menu, each kind of field, running
+tools and showing what they did. The page talks to a real paperboy.app.api.Api (see
+demos/app_harness.py), so the tools really run; only the system's file dialogs and the
+Finder are stood in for.
+
+Needs Playwright and Chromium (the demo extra); skips without them. The demos CI job
+runs it.
+"""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pikepdf
+import pytest
+from PIL import Image
+from pypdf import PdfReader
+
+# Skipped in the browser fixture, not here: pytest-asyncio 0.23 can't collect a module
+# that skips itself.
+try:
+    from playwright import sync_api
+except ImportError:
+    sync_api = None
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "demos"))
+import app_harness  # noqa: E402
+import demo_pdfs  # noqa: E402
+
+from paperboy.app import catalog as C  # noqa: E402
+from paperboy.app.api import Api  # noqa: E402
+
+
+class StandIn(Api):
+    """The app's Api, with the system's dialogs and the Finder stood in for."""
+
+    def __init__(self, settings):
+        super().__init__(settings)
+        self.picks: list = []         # what the next dialogs return, in turn
+        self.asked: list = []
+        self.shown: list = []
+
+    def choose_files(self, accept="", multiple=False):
+        self.asked.append(("files", accept, multiple))
+        return self.picks.pop(0)
+
+    def choose_save(self, suggested="", near=""):
+        self.asked.append(("save", suggested, near))
+        return self.picks.pop(0)
+
+    def choose_folder(self):
+        self.asked.append(("folder",))
+        return self.picks.pop(0)
+
+    def thumbnail(self, path, password=None):
+        self.thumbs = getattr(self, "thumbs", 0) + 1
+        return super().thumbnail(path, password)
+
+    def run(self, tool, args):
+        self.runs = getattr(self, "runs", 0) + 1
+        return super().run(tool, args)
+
+    def reveal(self, path):
+        self.shown.append(("reveal", path))
+        return True
+
+    def open(self, path):
+        self.shown.append(("open", path))
+        return super().open(path)
+
+
+@pytest.fixture(scope="module")
+def browser():
+    if sync_api is None:
+        pytest.skip("needs Playwright (the demo extra)")
+    with sync_api.sync_playwright() as pw:
+        try:
+            b = pw.chromium.launch()
+        except Exception as exc:  # Chromium isn't installed
+            pytest.skip(f"Chromium unavailable: {exc}")
+        yield b
+        b.close()
+
+
+@pytest.fixture
+def app(browser, settings, monkeypatch):
+    from paperboy.app import api as A
+    monkeypatch.setattr(A, "_launch", lambda argv: True)   # never really open anything
+    api = StandIn(settings)
+    page = browser.new_page(viewport={"width": 1180, "height": 800})
+    problems = []
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    app_harness.load(page, api)
+    page.api = api
+    yield page
+    page.close()
+    assert problems == []
+
+
+def show(page, tool):
+    page.evaluate("t => window.paperboy.show(t)", tool)
+    page.wait_for_selector(f"#menu button[data-tool={tool}][aria-current=page]")
+
+
+def drop(page, *paths):
+    page.evaluate("p => window.paperboy.dropped(p)", [str(p) for p in paths])
+
+
+def run(page):
+    page.click("button.primary")
+    page.wait_for_selector(".status .callout", timeout=60_000)
+    return page.inner_text(".status")
+
+
+def field(page, name):
+    return page.locator(f"#screen [data-field={name}]")
+
+
+def images(folder: Path, *widths) -> list[Path]:
+    """PNGs whose widths tell them apart, named so the Finder would sort them."""
+    out = []
+    for n, w in enumerate(widths, 1):
+        p = folder / f"photo{n}.png"
+        Image.new("RGB", (w, 100), "white").save(p)
+        out.append(p)
+    return out
+
+
+def page_widths(pdf: Path) -> list[float]:
+    return [round(float(p.mediabox.width)) for p in PdfReader(pdf).pages]
+
+
+# --------------------------------------------------------------------------- #
+# The menu
+# --------------------------------------------------------------------------- #
+
+
+def test_the_menu_lists_every_screen_by_group(app):
+    assert app.inner_text("#menu h2 >> nth=0") == C.GROUPS[0].upper() or \
+        app.inner_text("#menu h2 >> nth=0").lower() == C.GROUPS[0].lower()
+    assert app.locator("#menu button").count() == len(C.SCREENS)
+    assert app.inner_text("#version").startswith("Version ")
+    assert app.locator(".tiles button").count() == 9
+
+
+def test_finding_a_tool(app):
+    app.fill("#search", "compress")
+    assert app.locator("#menu button").all_inner_texts() == ["Make smaller"]
+    app.press("#search", "Enter")
+    assert app.inner_text("#screen h1") == "Make smaller"
+    app.fill("#search", "zzzz")
+    assert app.inner_text("#menu") == "No tool matches."
+    app.fill("#search", "")
+    app.keyboard.press("Control+k")
+    assert app.evaluate("document.activeElement.id") == "search"
+
+
+def test_every_screen_opens(app):
+    for screen in C.SCREENS:
+        show(app, screen.tool)
+        assert app.inner_text("#screen h1") == screen.title
+        assert app.inner_text("button.primary") == screen.action
+        if screen.needs:
+            assert screen.needs in app.inner_text(".needs")
+
+
+def test_a_tile_opens_its_tool(app):
+    app.click(".tiles button >> text=Merge PDFs")
+    assert app.inner_text("#screen h1") == "Merge PDFs"
+
+
+# --------------------------------------------------------------------------- #
+# Files: dropped, chosen, ordered
+# --------------------------------------------------------------------------- #
+
+
+def test_images_to_pdf_in_the_order_set(app, tmp_path):
+    show(app, "images_to_pdf")
+    a, b, c = images(tmp_path, 100, 200, 300)
+    drop(app, c, a, b)                                     # sorted by name as added
+    app.wait_for_selector("#screen .file img >> nth=2")
+    names = app.locator("#screen .file .name").all_inner_texts()
+    assert names == ["photo1.png", "photo2.png", "photo3.png"]
+    app.click("[aria-label='Move photo1.png down']")       # 2, 1, 3
+    app.click("[aria-label='Remove photo3.png']")
+    save = field(app, "output_path").locator("input")
+    assert save.input_value() == str(tmp_path / "images.pdf")
+    assert "Saved as" in run(app)
+    assert page_widths(tmp_path / "images.pdf") == [96, 48]    # 200 px and 100 px at 150 dpi
+
+
+def test_dragging_files_into_order(app, tmp_path):
+    show(app, "merge_pdfs")
+    paths = []
+    for n in (1, 2, 3):
+        p = tmp_path / f"part{n}.pdf"
+        with pikepdf.new() as pdf:
+            pdf.add_blank_page(page_size=(100 * n, 100))
+            pdf.save(p)
+        paths.append(p)
+    drop(app, *paths)
+    app.wait_for_selector("#screen .file >> nth=2")
+    app.wait_for_function(
+        "document.querySelectorAll('#screen .file .detail')[2].textContent.includes('page')")
+    cards = app.locator("#screen .file")
+    cards.nth(2).drag_to(cards.nth(0))                     # part3 first
+    assert app.locator("#screen .file .name").all_inner_texts() == [
+        "part3.pdf", "part1.pdf", "part2.pdf"]
+    run(app)
+    assert page_widths(tmp_path / "merged.pdf") == [300, 100, 200]
+
+
+def test_files_of_the_wrong_kind_are_refused(app, tmp_path):
+    show(app, "images_to_pdf")
+    note = tmp_path / "note.txt"
+    note.write_text("hi")
+    (pic,) = images(tmp_path, 50)
+    drop(app, note, pic)
+    app.wait_for_selector("#screen .file")
+    assert "Not images: note.txt" in field(app, "input_paths").inner_text()
+    show(app, "pdf_info")
+    drop(app, pic)
+    assert "Choose a PDF (.pdf)" in field(app, "input_path").inner_text()
+
+
+def test_a_file_that_cant_be_read_says_so(app, tmp_path):
+    show(app, "pdf_info")
+    bad = tmp_path / "bad.pdf"
+    bad.write_bytes(b"no")
+    drop(app, bad)
+    app.wait_for_selector("#screen .detail.bad")
+    assert "Could not open" in app.inner_text("#screen .detail.bad")
+    run(app)                                               # the tool says why too
+    assert "didn't work" in app.inner_text(".status")
+
+
+def test_choosing_files_and_where_to_save(app, doc, tmp_path):
+    show(app, "extract_pages")
+    app.api.picks = [[str(doc)], str(tmp_path / "picked.pdf")]
+    field(app, "input_path").locator("button", has_text="Choose…").click()
+    app.wait_for_selector("#screen .file .name")
+    assert app.api.asked[0] == ("files", "pdf", False)
+    field(app, "output_path").locator("button", has_text="Choose…").click()
+    app.wait_for_function("document.querySelector('[data-field=output_path] input').value != ''")
+    assert app.api.asked[1] == ("save", "doc_extract.pdf", str(doc.resolve()))
+    field(app, "pages").locator("input").fill("2")
+    run(app)
+    assert len(PdfReader(tmp_path / "picked.pdf").pages) == 1
+    app.click("#screen .file button[aria-label='Remove doc.pdf']")
+    assert field(app, "input_path").locator(".file").count() == 0
+
+
+def test_adding_files_with_the_dialog_and_choosing_a_folder(app, doc, tmp_path):
+    show(app, "split_pdf")
+    out = tmp_path / "parts"
+    out.mkdir()
+    app.api.picks = [[], [str(doc)], str(out)]
+    picker = field(app, "input_path").locator("button", has_text="Choose…")
+    picker.click()                                         # cancelled
+    picker.click()
+    app.wait_for_selector("#screen .file .name")
+    field(app, "output_dir").locator("button").click()
+    app.wait_for_function("document.querySelector('[data-field=output_dir] input').value != ''")
+    assert "Saved in" in run(app)
+    assert len(list(out.glob("*.pdf"))) == 5
+    show(app, "inspect_pdfs")
+    app.api.picks = [[str(doc)]]
+    field(app, "input_paths").locator("button", has_text="Add files…").click()
+    app.wait_for_selector("#screen .file .name")
+    assert app.api.asked[-1] == ("files", "pdf", True)
+
+
+def test_dropping_on_the_welcome_page_opens_a_tool(app, doc, make_pdf, tmp_path):
+    drop(app, doc, make_pdf("two.pdf", 1))
+    assert app.inner_text("#screen h1") == "Merge PDFs"
+    app.wait_for_selector("#screen .file >> nth=1")
+    app.evaluate("window.paperboy.welcome()")
+    (pic,) = images(tmp_path, 40)
+    drop(app, pic)
+    assert app.inner_text("#screen h1") == "Images to PDF"
+    app.evaluate("window.paperboy.welcome()")
+    drop(app, doc)
+    assert app.inner_text("#screen h1") == "File information"
+    app.evaluate("window.paperboy.welcome()")
+    note = tmp_path / "a.docx"
+    note.write_bytes(b"x")
+    drop(app, note)
+    assert app.inner_text("#screen h1") == "Convert to PDF"
+
+
+def test_a_file_goes_where_it_is_dropped(app, make_pdf):
+    show(app, "compare_pdfs")
+    old, new = make_pdf("old.pdf", 2), make_pdf("new.pdf", 3)
+    # A drag from the Finder over the newer version's drop zone, then the drop.
+    app.evaluate("""() => {
+      const zone = document.querySelector('[data-drop=path_b]');
+      const dt = new DataTransfer();
+      dt.items.add(new File(['x'], 'new.pdf', {type: 'application/pdf'}));
+      document.dispatchEvent(new DragEvent('dragenter', {dataTransfer: dt, bubbles: true}));
+      zone.dispatchEvent(new DragEvent('dragover', {dataTransfer: dt, bubbles: true}));
+    }""")
+    assert app.evaluate("document.body.classList.contains('dragging')")
+    assert app.locator("[data-drop=path_b].over").count() == 1
+    app.evaluate("""() => {
+      const dt = new DataTransfer();
+      dt.items.add(new File(['x'], 'new.pdf'));
+      document.dispatchEvent(new DragEvent('drop', {dataTransfer: dt, bubbles: true}));
+    }""")
+    assert not app.evaluate("document.body.classList.contains('dragging')")
+    drop(app, new)
+    app.wait_for_selector("[data-field=path_b] .file .name")
+    drop(app, old)                                         # no target: the empty one
+    app.wait_for_selector("[data-field=path_a] .file .name")
+    assert app.inner_text("[data-field=path_a] .name") == "old.pdf"
+    assert "Added" in run(app)
+
+
+def test_a_drag_leaving_the_window(app):
+    app.evaluate("""() => {
+      const dt = new DataTransfer();
+      dt.items.add(new File(['x'], 'a.pdf'));
+      document.dispatchEvent(new DragEvent('dragenter', {dataTransfer: dt, bubbles: true}));
+      document.dispatchEvent(new DragEvent('dragleave', {dataTransfer: dt, bubbles: true}));
+      document.dispatchEvent(new DragEvent('dragenter', {dataTransfer: new DataTransfer()}));
+    }""")
+    assert not app.evaluate("document.body.classList.contains('dragging')")
+
+
+# --------------------------------------------------------------------------- #
+# Checking the form
+# --------------------------------------------------------------------------- #
+
+
+def test_required_fields_and_bad_values(app, doc):
+    show(app, "insert_blank_pages")
+    app.click("button.primary")
+    assert field(app, "input_path").locator(".error").inner_text() == "Required"
+    assert app.locator(".status").inner_text() == ""        # nothing ran
+    drop(app, doc)
+    app.wait_for_selector("#screen .file .name")
+    field(app, "after").locator("input").fill("2, two")
+    app.click("button.primary")
+    assert "separated by commas" in field(app, "after").inner_text()
+    assert field(app, "after").locator("input").get_attribute("aria-invalid") == ""
+    field(app, "after").locator("input").fill("2, 4")
+    assert "Saved as" in run(app)
+    assert field(app, "after").locator("input").get_attribute("aria-invalid") is None
+
+
+def test_number_fields(app, doc):
+    show(app, "optimize_pdf")
+    drop(app, doc)
+    app.wait_for_selector("#screen .file .name")
+    box = field(app, "target_size_mb").locator("input")
+    box.evaluate("el => { el.type = 'text'; el.value = 'lots'; }")
+    app.click("button.primary")
+    assert "Enter a number" in field(app, "target_size_mb").inner_text()
+    box.evaluate("el => { el.value = ''; }")
+    dpi = field(app, "max_image_dpi").locator("input")
+    dpi.evaluate("el => { el.type = 'text'; el.value = '1.5'; }")
+    app.click("button.primary")
+    assert "whole number" in field(app, "max_image_dpi").inner_text()
+    dpi.evaluate("el => { el.value = '150'; }")
+    assert "Saved as" in run(app)
+
+
+def test_a_new_password_is_typed_twice(app, doc, tmp_path):
+    show(app, "encrypt_pdf")
+    drop(app, doc)
+    app.wait_for_selector("#screen .file .name")
+    boxes = field(app, "user_password").locator("input")
+    boxes.nth(0).fill("secret")
+    boxes.nth(1).fill("secrex")
+    app.click("button.primary")
+    assert "different" in field(app, "user_password").inner_text()
+    boxes.nth(1).fill("secret")
+    field(app, "allow_print").locator("input").uncheck()
+    assert "Saved as" in run(app)
+    out = tmp_path / "doc_encrypted.pdf"
+    with pikepdf.open(out, password="secret") as pdf:
+        assert not pdf.allow.print_highres
+
+
+def test_a_locked_pdf_asks_for_its_password(app, make_encrypted):
+    show(app, "extract_text")
+    pw = field(app, "password")
+    assert pw.is_hidden()
+    drop(app, make_encrypted(password="pw"))
+    app.wait_for_selector("#screen .file .name")
+    assert "locked" in app.inner_text("#screen .file .detail")
+    assert pw.is_visible()
+    pw.locator("input").fill("wrong")
+    assert "didn't work" in run(app)
+    pw.locator("input").fill("pw")
+    pw.locator("input").dispatch_event("change")           # the preview tries it
+    app.wait_for_selector("#screen .file img")
+    assert "PAGE-1" in run(app)
+
+
+def test_replacing_a_file_that_exists(app, doc, tmp_path):
+    show(app, "rotate_pages")
+    drop(app, doc)
+    app.wait_for_selector("#screen .file .name")
+    app.select_option("[data-field=degrees] select", label="180°")
+    assert "Saved as" in run(app)
+    assert "already exists" in run(app)
+    app.check("text=Replace files that already exist")
+    assert "Saved as" in run(app)
+
+
+# --------------------------------------------------------------------------- #
+# The fields that read the file
+# --------------------------------------------------------------------------- #
+
+
+def test_filling_in_a_form(app, tmp_path):
+    form = demo_pdfs.build_delivery_form(tmp_path / "form.pdf")
+    show(app, "fill_form")
+    assert "Choose a PDF" in field(app, "values").inner_text()
+    app.click("button.primary")
+    assert "Required" in field(app, "values").inner_text()
+    drop(app, form)
+    app.wait_for_selector("[data-field=values] input[type=text]")
+    values = field(app, "values")
+    values.locator("input[type=text]").first.fill("Jane Doe")
+    values.locator("input[type=checkbox]").first.check()
+    values.locator("select").first.select_option(index=1)
+    assert "Saved as" in run(app)
+    filled = PdfReader(tmp_path / "form_filled.pdf").get_fields()
+    assert filled["name"]["/V"] == "Jane Doe"
+
+
+def test_a_pdf_without_a_form(app, doc, tmp_path):
+    show(app, "fill_form")
+    drop(app, doc)
+    app.wait_for_function(
+        "document.querySelector('[data-field=values]').textContent.includes('no fields')")
+    app.click("[aria-label='Remove doc.pdf']")
+    assert "Choose a PDF" in field(app, "values").inner_text()
+    bad = tmp_path / "bad.pdf"
+    bad.write_bytes(b"no")
+    drop(app, bad)                     # the file says what's wrong; no fields to show
+    app.wait_for_selector("#screen .detail.bad")
+    assert "Choose a PDF" in field(app, "values").inner_text()
+
+
+def test_document_properties_start_from_the_files_own(app, tmp_path):
+    src = tmp_path / "titled.pdf"
+    with pikepdf.new() as pdf:
+        pdf.add_blank_page()
+        pdf.docinfo["/Title"] = "Old title"
+        pdf.docinfo["/Author"] = "Ann"
+        pdf.save(src)
+    show(app, "set_metadata")
+    drop(app, src)
+    title = app.locator("[data-field=fields] input >> nth=0")
+    app.wait_for_function(
+        "document.querySelector('[data-field=fields] input').value == 'Old title'")
+    app.click("button.primary")
+    assert "Required" in field(app, "fields").inner_text()   # nothing changed
+    title.fill("New title")
+    assert "Saved as" in run(app)
+    meta = PdfReader(tmp_path / "titled_meta.pdf").metadata
+    assert meta.title == "New title" and meta.author == "Ann"
+    app.click("[aria-label='Remove titled.pdf']")
+    assert title.input_value() == ""
+
+
+def test_tables_of_rows(app, doc, tmp_path):
+    show(app, "edit_text")
+    drop(app, doc)
+    app.wait_for_selector("#screen .file .name")
+    app.click("text=+ Add a row")
+    rows = app.locator("table.rows tbody tr")
+    assert rows.count() == 2
+    rows.nth(1).locator("button").click()
+    assert rows.count() == 1
+    rows.nth(0).locator("button").click()                  # the last row empties instead
+    assert rows.count() == 1
+    rows.nth(0).locator("input").nth(1).fill("x")
+    app.click("button.primary")
+    assert "needs find" in field(app, "edits").inner_text()
+    rows.nth(0).locator("input").nth(0).fill("PAGE-2")
+    rows.nth(0).locator("input").nth(1).fill("PAGE-9")
+    assert "Saved as" in run(app)
+    assert "PAGE-9" in PdfReader(tmp_path / "doc_edited.pdf").pages[1].extract_text()
+
+
+def test_a_comment_row_keeps_its_kind(app, doc, tmp_path):
+    show(app, "add_comments")
+    drop(app, doc)
+    app.wait_for_selector("#screen .file .name")
+    row = app.locator("table.rows tbody tr").first
+    row.locator("input").nth(0).fill("PAGE-1")              # Kind left as Highlight
+    assert "Saved as" in run(app)
+
+
+def test_an_empty_list_of_bookmarks_removes_them(app, doc, tmp_path):
+    show(app, "set_outline")
+    drop(app, doc)
+    app.wait_for_selector("#screen .file .name")
+    assert "Saved as" in run(app)
+    first = app.locator("table.rows tbody tr").first.locator("input")
+    first.nth(0).fill("Start")
+    first.nth(1).fill("1")
+    app.check("text=Replace files that already exist")
+    assert "Saved as" in run(app)
+    with pikepdf.open(tmp_path / "doc_bookmarked.pdf") as pdf, pdf.open_outline() as outline:
+        assert [item.title for item in outline.root] == ["Start"]
+
+
+def test_choices_and_checks(app, tmp_path):
+    src = tmp_path / "people.pdf"
+    from reportlab.pdfgen import canvas
+    c = canvas.Canvas(str(src))
+    c.drawString(72, 700, "Mail ann@example.com or call 020 7946 0958")
+    c.save()
+    show(app, "find_sensitive_data")
+    drop(app, src)
+    app.wait_for_selector("#screen .file .name")
+    app.get_by_label("Email addresses").check()
+    assert "Kinds searched\nemail\n" in run(app)
+
+
+# --------------------------------------------------------------------------- #
+# What a run shows
+# --------------------------------------------------------------------------- #
+
+
+def test_a_result_saved_as_a_file_can_be_opened(app, doc):
+    show(app, "rotate_pages")
+    drop(app, doc)
+    app.wait_for_selector("#screen .file .name")
+    app.select_option("[data-field=degrees] select", label="180°")
+    run(app)
+    app.click(".status button >> text=Open")
+    app.click(".status button >> text=Show in Finder")
+    out = str(doc.parent.resolve() / "doc_rotated.pdf")
+    assert app.api.shown == [("open", out), ("reveal", out)]
+
+
+def test_long_text_comes_in_a_box_to_copy(app, browser, tmp_path):
+    src = tmp_path / "long.pdf"
+    from reportlab.pdfgen import canvas
+    c = canvas.Canvas(str(src))
+    for n in range(40):
+        c.drawString(72, 780 - n * 18, f"Line {n} of a long text, long enough to box.")
+    c.save()
+    show(app, "extract_text")
+    drop(app, src)
+    app.wait_for_selector("#screen .file .name")
+    run(app)
+    assert "Line 39" in app.inner_text(".text-out pre")
+    app.click(".text-out button")
+    app.wait_for_selector(".text-out button >> text=Copied")
+    app.evaluate("delete navigator.__proto__.clipboard")       # older web views
+    app.click(".text-out button")
+    assert "Line 0 of a long text" in app.evaluate("window.getSelection().toString()")
+
+
+def test_lists_of_results_come_as_tables(app, make_pdf):
+    show(app, "search_text")
+    drop(app, make_pdf("pages.pdf", 3))
+    app.wait_for_selector("#screen .file .name")
+    field(app, "query").locator("input").fill("PAGE")
+    run(app)
+    table = app.locator(".result-table")
+    assert table.locator("tbody tr").count() == 3
+    assert "Context" in table.locator("thead").inner_text()
+
+
+def test_pictures_of_what_changed(app, tmp_path):
+    from reportlab.pdfgen import canvas
+    for name, word in (("a.pdf", "One"), ("b.pdf", "Two")):
+        c = canvas.Canvas(str(tmp_path / name))
+        c.setFont("Helvetica", 60)
+        c.drawString(72, 600, word)
+        c.save()
+    show(app, "compare_pdfs")
+    drop(app, tmp_path / "a.pdf")
+    app.wait_for_selector("[data-field=path_a] .name")
+    drop(app, tmp_path / "b.pdf")
+    app.wait_for_selector("[data-field=path_b] .name")
+    app.select_option("[data-field=mode] select", label="How it looks")
+    run(app)
+    assert app.locator(".pictures img").count() == 1
+    assert "What changed" in app.inner_text(".status")
+
+
+def test_moving_on_while_a_tool_runs(app, doc):
+    show(app, "rotate_pages")
+    drop(app, doc)
+    app.wait_for_selector("#screen .file .name")
+    app.select_option("[data-field=degrees] select", label="180°")
+    app.click("button.primary")
+    show(app, "pdf_info")                                  # before the reply comes
+    app.wait_for_timeout(500)
+    assert app.inner_text("#screen h1") == "File information"
+    assert app.locator(".status .callout").count() == 0
+
+
+def test_running_with_the_keyboard(app, doc):
+    show(app, "pdf_info")
+    drop(app, doc)
+    app.wait_for_selector("#screen .file .name")
+    app.keyboard.press("Control+Enter")
+    app.wait_for_selector(".status .callout")
+    assert "Pages" in app.inner_text(".status")
+
+
+def test_results_of_every_shape(app, doc):
+    """Plain values, nested objects, long lists, empty lists, and replies that aren't
+    objects, as the page shows them."""
+    show(app, "pdf_info")
+    drop(app, doc)
+    app.wait_for_selector("#screen .file .name")
+    shown = app.evaluate("""async () => {
+      const api = window.pywebview.api;
+      const many = Array.from({length: 35}, (_, i) => i);
+      const rows = Array.from({length: 305},
+                              (_, i) => ({n: i, tags: ['a', 'b'], deep: {x: 'y'.repeat(200)}}));
+      const replies = [
+        {result: 'just text'},
+        {result: {size_bytes: 2048, big_bytes: 3 * 1024 * 1024, tiny_bytes: 12, flag: true,
+                  nothing: null, many, none: [], files: ['/a/b/c.pdf'],
+                  nested: {inner: 1}, rows, odd: [[1, 2], [3]]}},
+      ];
+      const texts = [];
+      for (const reply of replies) {
+        api.run = async () => reply;
+        document.querySelector('button.primary').click();
+        await new Promise(r => setTimeout(r, 50));
+        texts.push(document.querySelector('.status').innerText);
+      }
+      return texts;
+    }""")
+    assert "just text" in shown[0]
+    text = shown[1]
+    for piece in ("2 KB", "3.0 MB", "12 bytes", "Yes", "—", "and 5 more", "None", "c.pdf",
+                  "Inner", "Showing the first 300 of 305", "a, b", "…"):
+        assert piece in text, piece
+
+
+def test_the_app_video_records(tmp_path, browser):
+    import record_app
+    video = record_app.record(out=tmp_path, pause=0, browser=browser)
+    assert video == tmp_path / "videos" / "app.webm" and video.stat().st_size > 10_000
+    assert not (tmp_path / "app" / "raw").exists()
+
+
+def test_previews_are_made_once(app, make_pdf):
+    show(app, "merge_pdfs")
+    drop(app, *(make_pdf(f"p{n}.pdf", 1) for n in range(4)))
+    app.wait_for_selector("#screen .file img >> nth=3")
+    made = app.api.thumbs
+    assert made == 4
+    app.click("[aria-label='Move p0.pdf down']")
+    app.click("[aria-label='Remove p3.pdf']")
+    assert app.locator("#screen .file img").count() == 3 and app.api.thumbs == made
+
+
+def test_one_run_at_a_time(app, doc):
+    show(app, "pdf_info")
+    drop(app, doc)
+    app.wait_for_selector("#screen .file .name")
+    app.evaluate("""() => {
+      const enter = () => document.dispatchEvent(new KeyboardEvent('keydown',
+        {key: 'Enter', ctrlKey: true, bubbles: true}));
+      enter(); enter(); enter();
+    }""")
+    app.wait_for_selector(".status .callout")
+    app.wait_for_timeout(300)
+    assert app.api.runs == 1 and "Pages" in app.inner_text(".status")
+
+
+def test_nothing_dropped_opens_in_the_window(app):
+    prevented = app.evaluate("""() => {
+      const dt = new DataTransfer();
+      dt.setData('text/uri-list', 'https://example.com/');
+      const over = new DragEvent('dragover', {dataTransfer: dt, bubbles: true, cancelable: true});
+      const drop = new DragEvent('drop', {dataTransfer: dt, bubbles: true, cancelable: true});
+      document.body.dispatchEvent(over);
+      document.body.dispatchEvent(drop);
+      return [over.defaultPrevented, drop.defaultPrevented];
+    }""")
+    assert prevented == [True, True]
+
+
+def test_only_the_latest_file_fills_the_form(app, doc, tmp_path):
+    form = demo_pdfs.build_delivery_form(tmp_path / "form.pdf")
+    show(app, "fill_form")
+    drop(app, form)
+    drop(app, doc)                     # changed before the form was read
+    app.wait_for_function(
+        "document.querySelector('[data-field=values]').textContent.includes('no fields')")
+    app.wait_for_timeout(500)
+    assert "no fields" in field(app, "values").inner_text()
+    assert field(app, "values").locator("input[type=text]").count() == 0

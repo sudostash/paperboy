@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- Nothing loads from anywhere: no network, no other files. 'unsafe-eval' is for
+     pywebview, which runs its bridge's replies with eval; all script here is our own. -->
+<meta http-equiv="Content-Security-Policy"
+      content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline' 'unsafe-eval'; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<title>Paperboy</title>
+<style>/*APP_CSS*/</style>
+</head>
+<body>
+<div class="app">
+  <nav class="sidebar" aria-label="Tools">
+    <div class="brand">
+      <span class="logo" aria-hidden="true">P</span>
+      <span class="brand-name">Paperboy</span>
+    </div>
+    <label class="search">
+      <span class="visually-hidden">Find a tool</span>
+      <input id="search" type="search" placeholder="Find a tool" autocomplete="off"
+             spellcheck="false">
+    </label>
+    <div id="menu" class="menu"></div>
+    <div id="version" class="version"></div>
+  </nav>
+  <main id="main" class="main" tabindex="-1">
+    <div id="screen" class="screen">
+      <div class="welcome">
+        <h1>Loading…</h1>
+      </div>
+    </div>
+  </main>
+</div>
+<div id="drop-veil" class="drop-veil" aria-hidden="true"><span>Drop files to add them</span></div>
+<script>/*APP_JS*/</script>
+</body>
+</html>

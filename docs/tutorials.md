@@ -8,10 +8,14 @@ are known to work.
 **Not set up yet?** Follow the [Quickstart](../README.md#quickstart): install Paperboy,
 connect it to your AI app with one command, and restart the app.
 
+**Rather do it yourself?** Every job here can also be done in the Paperboy app, without
+an AI: see [Use the app](#use-the-app).
+
 ## Contents
 
 - [Before you start](#before-you-start)
 - [Watching the videos](#watching-the-videos)
+- [Use the app](#use-the-app)
 - Getting started: [See which PDFs you have](#see-which-pdfs-you-have) ·
   [Check a whole folder](#check-a-whole-folder) ·
   [What runs without asking](#what-runs-without-asking) ·
@@ -87,6 +91,38 @@ Then open `demos/viewer/index.html` in your browser: it lists every demo, groupe
 page, with a button to watch each one. Or run `python demos/record.py --gallery`, which also
 lets you replay any demo live without recording videos first. See
 [demos/README.md](../demos/README.md) for more options.
+
+## Use the app
+
+> *"I just want to turn these 26 photos into one PDF, without setting anything up in a
+> chat app."*
+
+The Paperboy app puts every tool in a window. Install it and open it:
+
+```bash
+pip install "paperboy-mcp[app]"
+paperboy app
+```
+
+1. **Pick a tool** in the menu on the left, or type what you want in the search box
+   (Cmd/Ctrl+K), such as "merge" or "compress". The start page has the most used ones.
+2. **Add your files.** Drop them from the Finder onto the tool, or click **Choose…** /
+   **Add files…**. Each shows a preview, its pages and size. Where order matters
+   (merging, images to PDF, cleaning up scans), drag the files into order, or use the
+   arrows beside each one.
+3. **Set the options.** The usual ones are showing; the rest are under **More options**.
+   A locked PDF gets a password box. Where to save is filled in for you next to your
+   files, or leave it empty for the tool's usual name (`report_rotated.pdf`).
+4. **Click the button** at the bottom (**Merge**, **Make PDF**, **Redact**...). The result
+   says where it saved the file, with **Open** and **Show in Finder**; tools that read
+   (search, text, tables, file information) show what they found, with **Copy** for text.
+
+Good to know: the app saves new files and never changes your originals; a file that
+already exists is only replaced if you tick **Replace files that already exist**. The
+tools behave exactly as they do when your AI uses them. Translating, and the other tools
+made for an AI to drive, aren't in the app.
+
+Video: [`app.webm`](https://github.com/sudostash/paperboy/releases/download/demo-videos/app.webm)
 
 ---
 

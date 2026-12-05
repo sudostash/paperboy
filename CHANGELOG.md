@@ -7,6 +7,17 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- The Paperboy app (`paperboy app`, with the new `app` extra): every tool in a desktop
+  window, for doing the job yourself rather than through an AI. A menu of 53 tools in
+  eight groups, with search; each tool's screen takes files dropped from the Finder or
+  chosen, with previews, page counts and drag-to-reorder where order matters, its
+  options in plain words (the usual ones first, the rest under More options), a password
+  box when a PDF is locked, and its form fields read from the file (Fill in a form) or
+  its properties (Edit document properties). Results show where the file was saved,
+  with Open and Show in Finder, or what was found, as tables and text to copy. The tools
+  run exactly as the MCP server runs them, checked by their own signatures. A native
+  window (pywebview: WebKit on macOS), with no local web server: the page loads nothing
+  from anywhere and opens only files the app wrote. With a tutorial and a demo video.
 - `get_text_blocks` and `translate_pdf`: translate a PDF and keep its layout. Paperboy
   doesn't translate (it makes no network calls): `get_text_blocks` reads each page's
   text as blocks (paragraphs, headings, list items, table cells, with deliberate line

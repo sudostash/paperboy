@@ -1,0 +1,328 @@
+"""What the app's page can ask of Python: the catalog, a file's details and preview, a
+tool run, the file pickers, and showing a result in the Finder.
+
+pywebview hands the page an object whose public methods it may call (its "js_api"):
+this is that object. The page is the app's own (see window.py), but its methods still
+treat what they're given as untrusted: a tool run is checked as the MCP server checks
+a call, by the tool's own signature; only screens in the catalog run; and only files
+the app itself wrote can be opened (opening a file can run it, if it is a program).
+"""
+from __future__ import annotations
+
+import base64
+import functools
+import io
+import logging
+import os
+import shutil
+import subprocess
+import sys
+import threading
+import warnings
+from pathlib import Path
+
+from mcp.types import CallToolResult
+from pydantic import ValidationError, validate_call
+from pydantic_core import to_jsonable_python
+
+from .. import __version__
+from ..config import Settings
+from ..errors import PdfUserError
+from . import catalog
+
+logger = logging.getLogger("paperboy.app")
+
+THUMB_PX = 240                 # a preview's long side
+THUMB_MAX_PIXELS = 50_000_000  # a larger picture gets no preview (JPEGs decode smaller)
+MAX_LISTED_ERRORS = 3          # argument problems named in one message
+
+
+def _server():
+    """The MCP server module, whose plain tool functions the app calls (imported when
+    first needed: it builds the server)."""
+    from .. import server
+    return server
+
+
+@functools.cache
+def _checked(tool: str):
+    """The tool's plain function, checking its arguments by its signature, as the MCP
+    server's own validation does (dicts become the models the tool takes)."""
+    return validate_call(getattr(_server(), tool))
+
+
+def _plain(value):
+    """A tool's reply as the page can take it: an MCP result with pictures (compare_pdfs'
+    visual mode) becomes its data with the pictures as data: URLs."""
+    if not isinstance(value, CallToolResult):
+        return to_jsonable_python(value)
+    # mcp 2.x names the fields in snake_case, 1.x in camelCase.
+    data = dict(getattr(value, "structured_content", None)
+                or getattr(value, "structuredContent", None) or {})
+    data["pictures"] = [
+        f"data:{getattr(c, 'mime_type', None) or c.mimeType};base64,{c.data}"
+        for c in value.content if getattr(c, "type", "") == "image"]
+    return to_jsonable_python(data)
+
+
+def _problem(exc: ValidationError) -> str:
+    """A validation error as one plain sentence, naming the fields."""
+    parts = []
+    for err in exc.errors()[:MAX_LISTED_ERRORS]:
+        where = ".".join(str(p) for p in err.get("loc", ()) if not isinstance(p, int))
+        parts.append(f"{where or 'a value'}: {err.get('msg', 'invalid')}")
+    return "Check the form: " + "; ".join(parts)
+
+
+REFUSED = {"error": "Paperboy only answers its own page"}
+
+
+def _own_page(fn):
+    """Answer only the app's own page: pywebview gives its bridge to whatever the window
+    shows, so a page the window was sent to (a file dropped before the app's page could
+    stop it) gets nothing."""
+    @functools.wraps(fn)
+    def method(self, *args, **kwargs):
+        if not self._showing_own_page():
+            logger.warning("A call from a page that isn't the app's was refused")
+            return REFUSED
+        return fn(self, *args, **kwargs)
+    return method
+
+
+class Api:
+    """The methods the page calls. Each returns plain data; each failure the user can do
+    something about comes back as {"error": message}, never as an exception."""
+
+    def __init__(self, settings: Settings | None = None) -> None:
+        # The tools use the server's settings; the previews and file details the same.
+        self._settings = settings or _server().SETTINGS
+        self._window = None
+        self._home: str | None = None     # where the app's page is shown (see where)
+        self._made: set[Path] = set()     # what tools wrote: these may be opened
+        self._lock = threading.Lock()
+
+    # --- set up by the window -------------------------------------------------------
+
+    def _attach(self, window, home: str | None = None) -> None:
+        self._window, self._home = window, home
+
+    def _showing_own_page(self) -> bool:
+        if self._window is None or self._home is None:   # not in a window (tests, demos)
+            return True
+        return where(self._window.get_current_url()) == self._home
+
+    # --- what the page shows ----------------------------------------------------------
+
+    @_own_page
+    def catalog(self) -> dict:
+        server = _server()
+        screens = [catalog.to_json(s, getattr(server, s.tool)) for s in catalog.SCREENS]
+        return {"version": __version__, "groups": list(catalog.GROUPS), "screens": screens}
+
+    @_own_page
+    def file_info(self, path: str) -> dict:
+        """A chosen file's name, size and kind; for a PDF, its pages and whether it needs a
+        password to open."""
+        try:
+            p = self._input(path)
+            info = {"path": str(p), "name": p.name, "size": p.stat().st_size,
+                    "kind": _kind(p), "pages": None, "encrypted": False}
+            if info["kind"] == "pdf":
+                from ..engine import pdf_info
+                details = pdf_info(p, self._settings)
+                info["pages"] = details["pages"]
+                info["encrypted"] = details["is_encrypted"]
+            return info
+        except PdfUserError as exc:
+            return {"error": str(exc)}
+        except Exception:
+            logger.exception("Reading a file's details failed")
+            return {"error": "Paperboy couldn't read this file"}
+
+    @_own_page
+    def thumbnail(self, path: str, password: str | None = None) -> str | None:
+        """A small picture of a PDF's first page, or of an image, as a data: URL (None if
+        it can't be made: a password is needed, or the file is damaged)."""
+        try:
+            p = self._input(path)
+            if _kind(p) == "pdf":
+                from ..engine import view_pages
+                _, pngs = view_pages(p, self._settings, "1", THUMB_PX, password or None)
+                png = pngs[0]
+            elif _kind(p) == "image":
+                png = _image_thumb(p)
+            else:
+                return None
+            return "data:image/png;base64," + base64.b64encode(png).decode("ascii")
+        except Exception:  # a preview is a nicety: none, rather than an error
+            return None
+
+    @_own_page
+    def form_fields(self, path: str, password: str | None = None) -> dict:
+        """The fields of a PDF form, for Fill in a form."""
+        return self._call("list_form_fields", {"input_path": path,
+                                               "password": password or None})
+
+    # --- running a tool -----------------------------------------------------------------
+
+    @_own_page
+    def run(self, tool: str, args: dict) -> dict:
+        """Run a tool that has a screen, as the MCP server would: {"result": ...} or
+        {"error": message}."""
+        if tool not in catalog.by_tool():
+            return {"error": "Unknown tool"}
+        if not isinstance(args, dict):
+            return {"error": "Check the form"}
+        reply = self._call(tool, args)
+        if "result" in reply:
+            self._remember(reply["result"])
+        return reply
+
+    def _call(self, tool: str, args: dict) -> dict:
+        server = _server()
+        try:
+            return {"result": _plain(_checked(tool)(**args))}
+        except ValidationError as exc:
+            return {"error": _problem(exc)}
+        except server.ToolError as exc:
+            return {"error": str(exc)}
+        except PdfUserError as exc:
+            return {"error": str(exc)}
+        except Exception:
+            logger.exception("Unexpected error in %s", tool)
+            return {"error": f"Something went wrong in {tool}; nothing was saved"}
+
+    def _remember(self, result) -> None:
+        """Note the files and folders a tool wrote, which the user may then open."""
+        if not isinstance(result, dict):
+            return
+        with self._lock:
+            for key in ("output", "output_dir"):
+                value = result.get(key)
+                if isinstance(value, str) and value:
+                    self._made.add(Path(value).resolve())
+
+    # --- the computer ---------------------------------------------------------------------
+
+    @_own_page
+    def choose_files(self, accept: str = "", multiple: bool = False) -> list[str]:
+        """Paths the user picks in the system's Open dialog ([] if cancelled)."""
+        if self._window is None:
+            return []
+        import webview
+        types = ()
+        if accept in catalog.ACCEPT:
+            name, exts = catalog.ACCEPT[accept]
+            types = (f"{name} ({';'.join('*' + e for e in exts)})", "All files (*.*)")
+        chosen = self._window.create_file_dialog(webview.FileDialog.OPEN,
+                                                 allow_multiple=bool(multiple),
+                                                 file_types=types)
+        return [str(p) for p in chosen or ()]
+
+    @_own_page
+    def choose_save(self, suggested: str = "", near: str = "") -> str | None:
+        """A path the user picks in the system's Save dialog (None if cancelled)."""
+        if self._window is None:
+            return None
+        import webview
+        folder = str(Path(near).parent) if near else str(Path.home())
+        chosen = self._window.create_file_dialog(
+            webview.FileDialog.SAVE, directory=folder,
+            save_filename=Path(suggested or "result.pdf").name)
+        if not chosen:
+            return None
+        return str(chosen[0] if isinstance(chosen, (list, tuple)) else chosen)
+
+    @_own_page
+    def choose_folder(self) -> str | None:
+        if self._window is None:
+            return None
+        import webview
+        chosen = self._window.create_file_dialog(webview.FileDialog.FOLDER)
+        return str(chosen[0]) if chosen else None
+
+    @_own_page
+    def reveal(self, path: str) -> bool:
+        """Show a file or folder in the Finder (Explorer, the file manager)."""
+        p = Path(path).expanduser().resolve()
+        if not p.exists():
+            return False
+        if sys.platform == "darwin":
+            return _launch(["open", "-R", str(p)])
+        if _windows():
+            return _launch(["explorer", "/select,", str(p)])
+        return _launch(["xdg-open", str(p.parent)])
+
+    @_own_page
+    def open(self, path: str) -> bool:
+        """Open a file or folder a tool wrote in this session with its usual app."""
+        p = Path(path).expanduser().resolve()
+        with self._lock:
+            allowed = p in self._made
+        if not allowed or not p.exists():
+            return False
+        if _windows():
+            try:
+                os.startfile(str(p))  # type: ignore[attr-defined]  # Windows only
+                return True
+            except OSError:
+                return False
+        return _launch(["open" if sys.platform == "darwin" else "xdg-open", str(p)])
+
+    # --- helpers --------------------------------------------------------------------------
+
+    def _input(self, path: str) -> Path:
+        from ..paths import require_input
+        if not isinstance(path, str):
+            raise PdfUserError("Choose a file")
+        return require_input(path, self._settings)
+
+
+def where(url: str | None) -> str:
+    """A page's address as the window reports it, comparable: pywebview reports the
+    app's page, given as HTML, as None (about:blank)."""
+    return (url or "about:blank").rstrip("/")
+
+
+def _windows() -> bool:
+    return os.name == "nt"
+
+
+def _kind(p: Path) -> str:
+    ext = p.suffix.lower()
+    if ext == ".pdf":
+        return "pdf"
+    if ext in catalog.ACCEPT["image"][1]:
+        return "image"
+    return "other"
+
+
+def _image_thumb(p: Path) -> bytes:
+    from PIL import Image
+
+    from ..engine.create import IMAGE_FORMATS
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", Image.DecompressionBombWarning)
+        with Image.open(p, formats=IMAGE_FORMATS) as img:
+            img.draft("RGB", (THUMB_PX, THUMB_PX))   # JPEG: decode at a smaller size
+            if img.width * img.height > THUMB_MAX_PIXELS:
+                raise PdfUserError("too large to preview")
+            img.thumbnail((THUMB_PX, THUMB_PX))
+            out = io.BytesIO()
+            img.convert("RGBA" if "A" in img.getbands() else "RGB").save(out, "PNG")
+            return out.getvalue()
+
+
+def _launch(argv: list[str]) -> bool:
+    """Run a system opener, detached, never through a shell."""
+    exe = shutil.which(argv[0])
+    if exe is None:
+        return False
+    try:
+        subprocess.Popen([exe, *argv[1:]], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True, close_fds=True)
+        return True
+    except OSError:
+        return False

@@ -35,6 +35,17 @@ python demos/record.py --promo              # the product video
 python demos/record.py --promo --preview    # play it in your browser
 ```
 
+### The app's video
+
+`record_app.py` films the [Paperboy app](../README.md#the-app) instead of a chat: its
+real page and the real tools, loaded in a browser by `app_harness.py` (which
+`tests/test_app_page.py` uses too), with a pointer drawn so the clicks can be followed.
+
+```bash
+python demos/record_app.py            # out/videos/app.webm
+python demos/record_app.py --headed   # watch it record
+```
+
 ### Browsing the demos
 
 `viewer/index.html` without a scenario is a gallery of every demo, grouped like
