@@ -7,6 +7,7 @@ import asyncio
 import base64
 import inspect
 import io
+import os
 import sys
 import types
 import typing
@@ -463,6 +464,8 @@ def test_the_app_needs_pywebview(monkeypatch, capsys):
 
 def test_the_app_opens_a_window(monkeypatch):
     made = {}
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")             # as an app from the Finder
+    monkeypatch.setattr(W, "tool_path", lambda path: path + ":/opt/homebrew/bin")
 
     class Events:
         def __init__(self):
@@ -493,6 +496,7 @@ def test_the_app_opens_a_window(monkeypatch):
     assert made["js_api"]._home == "file:///app"
     assert made["start"] == {"debug": True, "private_mode": True}
     assert made["html"] == W.page() and made["min_size"] == W.MIN_SIZE
+    assert os.environ["PATH"] == "/usr/bin:/bin:/opt/homebrew/bin"   # before the tools
 
 
 def test_the_cli_opens_the_app(monkeypatch):

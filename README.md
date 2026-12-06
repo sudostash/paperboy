@@ -173,10 +173,46 @@ proposal stamped DRAFT.
   (WebView2) and Linux (GTK or Qt), untested so far. The tools that need LibreOffice,
   qpdf, Tesseract or the `scan` extra say so on their screen.
 
+### Paperboy.app (macOS)
+
+Paperboy.app is the app as a Mac app: open it from the Finder, the Dock or Spotlight,
+with no Terminal and no Python to install. It carries its own Python and every part of
+Paperboy, including the `scan` extra.
+
+Build it from a copy of this repository (it needs [`uv`](https://docs.astral.sh/uv/)):
+
+```bash
+packaging/macos/build.sh
+```
+
+This takes about a minute. It writes `dist/Paperboy.app` and a zip of it,
+`dist/Paperboy-<version>-macOS-<arch>.zip`, for other Macs with the same kind of chip
+(Apple silicon or Intel). The build ends by running the app's self-check; to run it
+again yourself, use `dist/Paperboy.app/Contents/MacOS/Paperboy --check`.
+
+Drag **Paperboy.app** into **Applications**. Then open it like any other app, and drag
+it onto the Dock to keep it there.
+
+- **Opening it on another Mac:** Paperboy.app isn't signed by an Apple developer yet,
+  so macOS won't open a copy that came from another computer or a download. Open it
+  once anyway, and close the warning. Then go to **System Settings → Privacy &
+  Security**, scroll down to the message about Paperboy, and click **Open Anyway**
+  (Apple's guide:
+  [Open a Mac app from an unknown developer](https://support.apple.com/guide/mac-help/mh40616/mac)).
+  You do this only once. A copy you built yourself opens straight away.
+- **Your files:** the first time you choose a file in Documents, Desktop or Downloads,
+  macOS asks whether Paperboy may use that folder. Click **Allow**.
+- **Outside programs:** qpdf, Tesseract, LibreOffice, ClamAV and veraPDF aren't inside
+  the app. It finds them where Homebrew and LibreOffice install them (`/opt/homebrew`,
+  `/usr/local`, `/Applications/LibreOffice.app`); the tools that need one say so if
+  it's missing. The self-check lists which ones it found.
+- **Size:** about 165 MB, most of it OpenCV and the PDF libraries.
+
 ### Open the app from the Desktop (macOS)
 
-To skip the Terminal, you can make a Paperboy icon to double-click. macOS can turn a
-one-line AppleScript into an app.
+If you installed Paperboy with `pip` and would rather not build the app, you can make a
+Paperboy icon to double-click instead. macOS can turn a one-line AppleScript into an
+app.
 
 1. Find where `paperboy` is installed. In Terminal, run:
 
@@ -687,6 +723,11 @@ scripts/ci-local.sh lint test-3.12  # just some jobs
 
 It needs [uv](https://docs.astral.sh/uv/) (which fetches any missing Python version) and
 qpdf, and keeps one virtualenv per job in `.ci/`.
+
+`packaging/macos/build.sh` builds Paperboy.app with PyInstaller (see
+[Paperboy.app](#paperboyapp-macos)). In the bundle, the app's program also runs the tools'
+helper processes, which they start as `python -I -m paperboy.engine.<worker>`; a new
+helper must be added to `WORKERS` in `src/paperboy/app/bundle.py` (a test checks this).
 
 ### Demo videos
 

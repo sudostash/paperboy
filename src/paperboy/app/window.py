@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import sys
 from pathlib import Path
 
 from .api import Api, where
@@ -24,6 +26,11 @@ STATIC = Path(__file__).with_name("static")
 TITLE = "Paperboy"
 SIZE = (1180, 800)
 MIN_SIZE = (900, 600)
+
+# Where macOS keeps the programs some tools use (qpdf, Tesseract, LibreOffice...): an app
+# opened from the Finder or the Dock has only the system's folders on its PATH.
+TOOL_FOLDERS = ("/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin",
+                "/Applications/LibreOffice.app/Contents/MacOS")
 
 logger = logging.getLogger("paperboy.app")
 
@@ -71,6 +78,16 @@ def loaded(window, api: Api) -> None:
     window.load_html(page(), base_uri=api._home)   # at the address it started at
 
 
+def tool_path(path: str) -> str:
+    """*path* (a PATH) with those of TOOL_FOLDERS that exist added at its end, on macOS:
+    the folders already on it keep their place, ahead of these."""
+    if sys.platform != "darwin":
+        return path
+    parts = path.split(os.pathsep) if path else []
+    extra = [d for d in TOOL_FOLDERS if d not in parts and os.path.isdir(d)]
+    return os.pathsep.join(parts + extra)
+
+
 def main(debug: bool = False) -> int:
     try:
         import webview
@@ -78,6 +95,7 @@ def main(debug: bool = False) -> int:
         print("The Paperboy app needs pywebview. Install it with:\n\n"
               '    pip install "paperboy-mcp[app]"\n')
         return 1
+    os.environ["PATH"] = tool_path(os.environ.get("PATH", ""))   # before the tools look
     api = Api()
     window = webview.create_window(TITLE, html=page(), js_api=api, width=SIZE[0],
                                    height=SIZE[1], min_size=MIN_SIZE,

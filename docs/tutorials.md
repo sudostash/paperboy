@@ -104,6 +104,17 @@ pip install "paperboy-mcp[app]"
 paperboy app
 ```
 
+On a Mac you can also build **Paperboy.app** from a copy of this repository and
+open it from the Finder, the Dock or Spotlight, with no Terminal:
+
+```bash
+packaging/macos/build.sh      # writes dist/Paperboy.app; drag it into Applications
+```
+
+The README's [Paperboy.app](../README.md#paperboyapp-macos) section covers opening a
+copy on another Mac (it isn't signed yet), the folders macOS asks about, and the outside
+programs the app looks for.
+
 1. **Pick a tool** in the menu on the left, or type what you want in the search box
    (Cmd/Ctrl+K), such as "merge" or "compress". The start page has the most used ones.
 2. **Add your files.** Drop them from the Finder onto the tool, or click **Choose…** /
