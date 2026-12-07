@@ -7,6 +7,21 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- Paperboy.app: the desktop app as a Mac app, opened from the Finder, the Dock or
+  Spotlight, with its own Python and every part of Paperboy (the `scan` extra too).
+  `packaging/macos/build.sh` builds it with PyInstaller, unsigned for now, and ends with
+  the app's self-check (`Paperboy --check`), which runs the page, the fonts, previews,
+  OpenCV and each helper process inside the built app. In the bundle, the app's program
+  also runs the tools' helper processes, only those named in an allowlist. The app (and
+  `paperboy app`) now finds qpdf, Tesseract, LibreOffice, ClamAV and veraPDF where
+  Homebrew and LibreOffice install them, which an app opened from the Finder doesn't
+  have on its PATH. With a README section and the tutorial updated.
+- One logo everywhere: the folded newspaper from the product video, kept in one file
+  (`src/paperboy/app/static/logo.svg`). It's in the app's top-left corner (beside the
+  name in the masthead's serif, in place of a "P" badge), on Paperboy.app's icon (on a
+  newsprint tile, drawn from that file by `packaging/macos/make_icon.py`) and at the top
+  of the README (`docs/media/icon.svg`, made the same way). A test fails if any copy,
+  the product video's included, stops matching the file.
 - The Paperboy app (`paperboy app`, with the new `app` extra): every tool in a desktop
   window, for doing the job yourself rather than through an AI. A menu of 53 tools in
   eight groups, with search; each tool's screen takes files dropped from the Finder or
