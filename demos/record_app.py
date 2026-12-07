@@ -101,11 +101,19 @@ class Film:
         self.wait(0.4)
 
     def drag(self, selector: str, box: tuple[float, float, float, float]) -> None:
-        """Draw a box on *selector* (the page view's picture) from its (u0, v0) to (u1,
-        v1), fractions of it, with the pointer following."""
-        self.page.locator(selector).scroll_into_view_if_needed()
-        area = self.page.locator(selector).bounding_box()
+        """Draw a box on *selector* (a page's picture in the page view) from its (u0, v0)
+        to (u1, v1), fractions of it, with the pointer following; the view is scrolled to
+        the box first."""
         u0, v0, u1, v1 = box
+        self.page.locator(".pageview").scroll_into_view_if_needed()
+        self.page.evaluate("""([sel, v]) => { const view = document.querySelector('.pageview');
+            const img = document.querySelector(sel);
+            const top = img.getBoundingClientRect().top - view.getBoundingClientRect().top;
+            const to = view.scrollTop + top + img.clientHeight * v - view.clientHeight / 2;
+            view.scrollTo({ top: to, behavior: 'smooth' }); }""", [selector, (v0 + v1) / 2])
+        self.wait(0.8)
+        self.page.wait_for_timeout(400)        # the smooth scroll ends, paused or not
+        area = self.page.locator(selector).bounding_box()
         x0, y0 = area["x"] + area["width"] * u0, area["y"] + area["height"] * v0
         x1, y1 = area["x"] + area["width"] * u1, area["y"] + area["height"] * v1
         dot = ("([x, y]) => { const d = document.getElementById('demo-pointer');"
@@ -131,10 +139,11 @@ class Film:
         self.wait(2.5)
 
 
-# Where case-file.pdf (demo_pdfs.build_case_file) has the customer's name and signature,
-# as fractions across and down its page.
+# Where case-file.pdf (demo_pdfs.build_case_file) has the customer's name, signature
+# and, on page 2, her name and phone number, as fractions across and down its page.
 NAME = (0.105, 0.17, 0.4, 0.196)
 SIGNATURE = (0.1, 0.435, 0.5, 0.519)
+COURIER = (0.274, 0.17, 0.58, 0.196)                   # on page 2: her name and phone
 
 
 def play(page, folder: Path, pause: float) -> None:
@@ -168,15 +177,18 @@ def play(page, folder: Path, pause: float) -> None:
     film.type("[data-field=text] input", "DRAFT")
     film.run()
 
-    # A customer's name and scanned signature, boxed on the page and redacted.
+    # A customer's name and scanned signature, and her name again on the next page,
+    # boxed on the pages and redacted.
     page.fill("#search", "")
     film.type("#search", "redact")
     film.click("#menu button[data-tool=redact_pdf]")
     film.click("[data-field=input_path] button:has-text('Choose…')")
-    page.wait_for_selector(".pageview img")
+    page.wait_for_selector(".pageslot[data-page='1'] img")
     film.wait(1)
-    film.drag(".pageview img", NAME)
-    film.drag(".pageview img", SIGNATURE)
+    film.drag(".pageslot[data-page='1'] img", NAME)
+    film.drag(".pageslot[data-page='1'] img", SIGNATURE)
+    page.wait_for_selector(".pageslot[data-page='2'] img")
+    film.drag(".pageslot[data-page='2'] img", COURIER)       # scrolled to, on the next page
     film.wait(1)
     film.run()
     film.wait(1.5)

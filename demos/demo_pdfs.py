@@ -487,7 +487,8 @@ def build_album(path: Path) -> Path:
 
 def build_case_file(path: Path) -> Path:
     """A customer complaint file that names the customer, with their email, phone
-    number and a scanned signature: to be redacted before it goes to a supplier."""
+    number and a scanned signature, and the depot's notes on a second page that name
+    her again: to be redacted before it goes to a supplier."""
     import io
     import math
 
@@ -524,6 +525,22 @@ def build_case_file(path: Path) -> Path:
                 height=60)
     c.setFillColor(MUTED)
     c.drawString(72, height - 425, "Customer signature")
+    c.showPage()
+    c.setFillColor(ACCENT)
+    c.rect(0, height - 14, width, 14, stroke=0, fill=1)
+    c.setFillColor(INK)
+    c.setFont("Helvetica-Bold", 18)
+    c.drawString(72, height - 100, "Depot handling notes")
+    c.setFont("Helvetica", 12)
+    notes = [
+        "Courier report for Maria Gonzalez, (555) 014-2290.",
+        "",
+        "Parcel NW-48213 left the depot on 13 October in cage 4.",
+        "The cage was loaded under two pallets of tiles; the corner",
+        "damage matches that position. Depot photo reference: DP-77120.",
+    ]
+    for n, line in enumerate(notes):
+        c.drawString(72, height - 150 - n * 20, line)
     c.showPage()
     c.save()
     return path

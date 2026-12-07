@@ -132,8 +132,8 @@ programs the app looks for.
    (search, text, tables, file information) show what they found, with **Copy** for text.
 
 To black something out, open **Redact** and drop the PDF: its pages appear, and you
-drag a box over a name, a signature or a photo on any page (**Previous** and **Next**
-move between pages). Click **Redact**, and what's under the boxes is removed from the
+scroll through them, dragging a box over a name, a signature or a photo on any page. The
+view keeps count of which page you're on and which pages have boxes. Click **Redact**, and what's under the boxes is removed from the
 new file, not just covered.
 
 Good to know: the app saves new files and never changes your originals; a file that
