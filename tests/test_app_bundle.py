@@ -5,10 +5,12 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import math
 import os
 import re
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pytest
@@ -153,12 +155,12 @@ def test_the_check_reports_a_part_that_fails(monkeypatch):
     monkeypatch.setenv("PATH", os.environ.get("PATH", ""))
 
     def broken():
-        raise RuntimeError("its style or script is missing")
+        raise RuntimeError("its style, script or logo is missing")
     monkeypatch.setattr(B, "_steps", lambda api, folder, page: [
         ("The page", broken), ("The tools", lambda: "53 tools in the menu")])
     lines: list[str] = []
     assert B.check(out=lines.append) == 1
-    assert lines[0] == "FAIL  The page: its style or script is missing"
+    assert lines[0] == "FAIL  The page: its style, script or logo is missing"
     assert lines[1] == "ok    The tools: 53 tools in the menu"
     assert lines[-1] == "1 part(s) failed."
 
@@ -181,7 +183,8 @@ def _step(name, **replies):
 
 
 @pytest.mark.parametrize("name, replies, problem", [
-    ("The page", {"page": "<style>/*APP_CSS*/</style>"}, "style or script"),
+    ("The page", {"page": "<style>/*APP_CSS*/</style>"}, "style, script or logo"),
+    ("The page", {"page": "<span><!--APP_LOGO--></span>"}, "style, script or logo"),
     ("Page previews", {"thumbnail": None}, "no preview"),
     ("Tables", {"extract_tables": {"result": {"tables": []}}}, "no table"),
     ("PDF to Markdown", {"pdf_to_markdown": {"result": {"markdown": "?"}}}, "didn't come"),
@@ -215,13 +218,80 @@ def make_icon(monkeypatch):
     return make_icon
 
 
-def test_the_icon_is_the_app_blue_with_a_white_page(make_icon):
+def test_the_icon_is_the_logo_on_newsprint(make_icon):
     icon = make_icon.draw(256)
     assert icon.size == (256, 256) and icon.mode == "RGBA"
     assert icon.getpixel((0, 0))[3] == 0                       # outside the tile: clear
-    r, g, b, _ = icon.getpixel((128, 30))                      # the tile, near the top
-    assert b > 200 and r < 80
-    assert icon.getpixel((90, 128))[:3] == (255, 255, 255)     # the page, left of the P
+    r, g, b, _ = icon.getpixel((128, 36))                      # newsprint: light, warm
+    assert min(r, g, b) > 200 and r - b > 8
+    # The logo, at its place on the tile (a point in its units, to icon pixels).
+    def at(x, y):
+        k = 256 / make_icon.SIZE
+        return (round((make_icon.SIZE / 2 + (x - make_icon.MARK_CENTRE[0])
+                       * make_icon.MARK_SCALE) * k),
+                round((make_icon.SIZE / 2 + (y - make_icon.MARK_CENTRE[1])
+                       * make_icon.MARK_SCALE) * k))
+    r, g, b, _ = icon.getpixel(at(15, 11))                     # the blue headline
+    assert (r, g, b) == pytest.approx((0x2F, 0x6F, 0xDE), abs=12)
+    assert max(icon.getpixel(at(6, 15))[:3]) < 60              # the ink of its left edge
+    r, g, b, _ = icon.getpixel(at(15, 19))                     # between its lines
+    assert min(r, g, b) > 200 and r - b > 8
+
+
+def test_the_logo_is_one_file_everywhere(make_icon):
+    """The app's sidebar, the Mac icon, the README and the product video all show the
+    logo in static/logo.svg."""
+    logo = make_icon.LOGO.read_text().strip()
+    inline = logo.replace(' xmlns="http://www.w3.org/2000/svg"', "")
+    assert inline in W.page()                                  # the app's top-left corner
+    assert (ROOT / "docs/media/icon.svg").read_text() == make_icon.svg()   # the README
+    assert 'src="docs/media/icon.svg"' in (ROOT / "README.md").read_text()
+    promo = (ROOT / "demos/viewer/promo.js").read_text()
+    mark = re.search(r"const MARK = '(<svg.*?</svg>)';", promo).group(1)
+    assert mark == inline                                      # the product video
+
+
+def test_the_svg_icon_carries_the_logos_shapes(make_icon):
+    icon = ET.fromstring(make_icon.svg())
+    drawn = [ET.tostring(el) for el in icon.iter() if el.tag.endswith(("path", "rect"))][1:]
+    assert len(drawn) == len(make_icon.shapes())               # the tile, then the logo
+    assert 'color="#17191c"' in make_icon.svg()
+
+
+def test_paths_are_read_as_svg_draws_them(make_icon):
+    assert make_icon.subpaths("M1 2h3v4H1z") == [([(1, 2), (4, 2), (4, 6), (1, 6)], True)]
+    assert make_icon.subpaths("m1 1l2 0 0 2M5 5L6 6V8") == [
+        ([(1, 1), (3, 1), (3, 3)], False), ([(5, 5), (6, 6), (6, 8)], False)]
+    assert make_icon.subpaths("M0 0H2 1V3 1v1") == [
+        ([(0, 0), (2, 0), (1, 0), (1, 3), (1, 1), (1, 2)], False)]
+    assert make_icon.subpaths("") == []
+
+
+def test_arcs_follow_the_circle(make_icon):
+    (points, closed), = make_icon.subpaths("M0 3a3 3 0 0 0 3 3")   # a quarter circle
+    assert not closed and points[-1] == pytest.approx((3, 6))
+    for x, y in points[1:]:
+        assert math.hypot(x - 3, y - 3) == pytest.approx(3)      # centred on (3, 3)
+    (points, _), = make_icon.subpaths("M0 0A1 1 0 0 1 4 0")      # too small: grown
+    assert points[-1] == pytest.approx((4, 0))
+    assert min(y for _, y in points) == pytest.approx(-2)       # a half circle, r 2
+    (points, _), = make_icon.subpaths("M0 0A2 2 0 1 0 2 2")      # the long way round
+    assert len(points) == 1 + 12 and points[-1] == pytest.approx((2, 2))
+
+
+def test_a_path_command_it_cant_draw_is_refused(make_icon):
+    with pytest.raises(ValueError, match="can't draw: C"):
+        make_icon.subpaths("M0 0C1 1 2 2 3 3")
+
+
+def test_the_icon_draws_a_logo_with_any_shapes(make_icon, tmp_path):
+    logo = tmp_path / "logo.svg"
+    logo.write_text('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
+                    '<path d="M8 8h16v16H8z" fill="none" stroke="#ff0000" '
+                    'stroke-width="2"/><path d="M8 28h16" stroke="none"/>'
+                    '<rect x="12" y="12" width="8" height="8" fill="#00ff00"/></svg>')
+    icon = make_icon.draw(256, logo)
+    assert icon.getpixel((128, 128))[:3] == pytest.approx((0, 255, 0), abs=10)
 
 
 def test_the_icon_is_saved_with_the_sizes_macos_uses(make_icon, tmp_path):
@@ -243,6 +313,11 @@ def test_the_icon_script_writes_the_file(tmp_path):
     result = subprocess.run([sys.executable, str(PACKAGING / "make_icon.py"), str(out)],
                             capture_output=True, text=True, timeout=60)
     assert result.returncode == 0 and out.stat().st_size > 10_000
+
+
+def test_the_icon_script_writes_the_svg(make_icon, tmp_path):
+    out = make_icon.save(tmp_path / "media" / "icon.svg")
+    assert out.read_text() == make_icon.svg()
 
 
 def test_the_bundle_program_runs_entry():

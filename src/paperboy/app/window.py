@@ -36,11 +36,15 @@ logger = logging.getLogger("paperboy.app")
 
 
 def page() -> str:
-    """The app's page, with its style and script inlined."""
+    """The app's page, with its style, script and logo inlined."""
     html = (STATIC / "index.html").read_text(encoding="utf-8")
     css = (STATIC / "app.css").read_text(encoding="utf-8")
     js = (STATIC / "app.js").read_text(encoding="utf-8")
-    return html.replace("/*APP_CSS*/", css).replace("/*APP_JS*/", js)
+    # Inline SVG needs no namespace (and the page names no address at all).
+    logo = (STATIC / "logo.svg").read_text(encoding="utf-8").strip().replace(
+        ' xmlns="http://www.w3.org/2000/svg"', "")
+    return (html.replace("/*APP_CSS*/", css).replace("/*APP_JS*/", js)
+            .replace("<!--APP_LOGO-->", logo))
 
 
 def dropped(window, event: dict) -> None:

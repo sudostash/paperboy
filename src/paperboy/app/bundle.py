@@ -90,8 +90,8 @@ def _steps(api, folder: Path, page):
 
     def the_page() -> str:
         html = page()
-        if "/*APP_JS*/" in html or "/*APP_CSS*/" in html:
-            raise RuntimeError("its style or script is missing")
+        if any(gap in html for gap in ("/*APP_JS*/", "/*APP_CSS*/", "<!--APP_LOGO-->")):
+            raise RuntimeError("its style, script or logo is missing")
         return f"{len(html):,} characters"
 
     def the_tools() -> str:

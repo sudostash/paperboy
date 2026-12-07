@@ -16,6 +16,12 @@ All notable changes to this project are documented here. The format follows
   `paperboy app`) now finds qpdf, Tesseract, LibreOffice, ClamAV and veraPDF where
   Homebrew and LibreOffice install them, which an app opened from the Finder doesn't
   have on its PATH. With a README section and the tutorial updated.
+- One logo everywhere: the folded newspaper from the product video, kept in one file
+  (`src/paperboy/app/static/logo.svg`). It's in the app's top-left corner (beside the
+  name in the masthead's serif, in place of a "P" badge), on Paperboy.app's icon (on a
+  newsprint tile, drawn from that file by `packaging/macos/make_icon.py`) and at the top
+  of the README (`docs/media/icon.svg`, made the same way). A test fails if any copy,
+  the product video's included, stops matching the file.
 - The Paperboy app (`paperboy app`, with the new `app` extra): every tool in a desktop
   window, for doing the job yourself rather than through an AI. A menu of 53 tools in
   eight groups, with search; each tool's screen takes files dropped from the Finder or

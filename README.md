@@ -1,6 +1,8 @@
 <div align="center">
 
-# 📰 Paperboy
+<img src="docs/media/icon.svg" alt="" width="112">
+
+# Paperboy
 
 **A production-ready [Model Context Protocol](https://modelcontextprotocol.io) server for PDF tools.**
 
