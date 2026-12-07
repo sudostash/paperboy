@@ -128,6 +128,11 @@ programs the app looks for.
    says where it saved the file, with **Open** and **Show in Finder**; tools that read
    (search, text, tables, file information) show what they found, with **Copy** for text.
 
+To black something out, open **Redact** and drop the PDF: its pages appear, and you
+drag a box over a name, a signature or a photo on any page (**Previous** and **Next**
+move between pages). Click **Redact**, and what's under the boxes is removed from the
+new file, not just covered.
+
 Good to know: the app saves new files and never changes your originals; a file that
 already exists is only replaced if you tick **Replace files that already exist**. The
 tools behave exactly as they do when your AI uses them. Translating, and the other tools

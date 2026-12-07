@@ -55,9 +55,11 @@ NOUNS = {"pdf": ("a PDF", "PDFs"), "image": ("an image", "images"),
 #   rows        a table the user adds rows to: a list of objects, a key per column
 #   metadata    a field per document property: an object of the ones filled in
 #   formvalues  the PDF form's own fields, read from the file named by `of`: an object
+#   areas       boxes drawn on the pages of the PDF named by `of`: a list of
+#               {"page", "rect"}, each rect in the page's own coordinates
 KINDS = {"file", "files", "save", "folder", "pages", "text", "longtext", "number",
          "integer", "toggle", "choice", "checks", "password", "newpassword", "lines",
-         "integers", "margins", "rows", "metadata", "formvalues"}
+         "integers", "margins", "rows", "metadata", "formvalues", "areas"}
 
 
 @dataclass(frozen=True)
@@ -69,7 +71,7 @@ class Field:
     required: bool = False
     options: tuple = ()        # choice, checks: (value, label) pairs
     accept: str = ""           # file, files: a key of ACCEPT
-    of: str = ""               # password, formvalues: the file field it belongs to;
+    of: str = ""               # password, formvalues, areas: the file field it belongs to;
     #                            save: the file name suggested when there is no default
     min: float | None = None
     max: float | None = None
@@ -428,9 +430,11 @@ SCREENS: tuple[Screen, ...] = (
            (pdf(), opens(required=True), save()),
            action="Remove password", keywords="decrypt unlock"),
     Screen("redact_pdf", "Redact", "Protect & privacy",
-           "Remove words or patterns from a PDF for real: taken out of the file, not "
-           "just covered.",
+           "Remove what you box on the pages, or words and patterns, from a PDF for real: "
+           "taken out of the file, not just covered.",
            (pdf(),
+            Field("areas", "areas", "Draw over what to remove",
+                  "Or type the words to remove below.", of="input_path"),
             Field("texts", "lines", "Words or phrases", "One per line."),
             Field("patterns", "lines", "Patterns", "Regular expressions, one per line.",
                   advanced=True, placeholder="[\\w.+-]+@[\\w-]+\\.[\\w.]+"),
@@ -624,7 +628,6 @@ SCREENS: tuple[Screen, ...] = (
 SKIPPED = {
     "merge_pdfs": {"passwords": "encrypted inputs are refused with a message; remove "
                                 "their passwords first"},
-    "redact_pdf": {"areas": "drawing areas on the page comes with the page view"},
     "inspect_pdfs": {"folder": "needs PAPERBOY_ROOT; the app takes files",
                      "recursive": "goes with folder"},
 }

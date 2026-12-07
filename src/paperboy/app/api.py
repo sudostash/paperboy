@@ -35,6 +35,7 @@ logger = logging.getLogger("paperboy.app")
 THUMB_PX = 240                 # a preview's long side
 THUMB_MAX_PIXELS = 50_000_000  # a larger picture gets no preview (JPEGs decode smaller)
 MAX_LISTED_ERRORS = 3          # argument problems named in one message
+PAGE_PX = 1400                 # a page's long side in the page view (Redact's boxes)
 
 
 def _server():
@@ -159,6 +160,25 @@ class Api:
             return None
 
     @_own_page
+    def page_view(self, path: str, page: int, password: str | None = None) -> dict:
+        """A page as the page view shows it, for drawing areas on: its picture (a data:
+        URL), its number, the page count, and "place", which takes a point of the
+        picture to the page's own coordinates (see placement)."""
+        try:
+            from ..engine.render import page_picture
+            info, png = page_picture(self._input(path), self._settings, page, PAGE_PX,
+                                     password or None)
+        except PdfUserError as exc:
+            return {"error": str(exc)}
+        except Exception:
+            logger.exception("Showing a page failed")
+            return {"error": "Paperboy couldn't show this page"}
+        return {"image": "data:image/png;base64," + base64.b64encode(png).decode("ascii"),
+                "page": info["page"], "pages": info["total_pages"],
+                "width": info["width_px"], "height": info["height_px"],
+                "place": placement(info["box"], info["rotation"])}
+
+    @_own_page
     def form_fields(self, path: str, password: str | None = None) -> dict:
         """The fields of a PDF form, for Fill in a form."""
         return self._call("list_form_fields", {"input_path": path,
@@ -277,6 +297,22 @@ class Api:
         if not isinstance(path, str):
             raise PdfUserError("Choose a file")
         return require_input(path, self._settings)
+
+
+def placement(box: list[float], rotation: int) -> list[float]:
+    """Where a point of a page's picture is on the page: [a, b, c, d, e, f] such that the
+    point u across and v down the picture (each 0 to 1) is at x = a*u + c*v + e,
+    y = b*u + d*v + f in the page's own coordinates. *box* is the part of the page drawn
+    ([left, bottom, right, top]) and *rotation* the clockwise degrees it was turned by to
+    be shown upright: turned, the picture's top left is another corner of the box."""
+    left, bottom, right, top = box
+    w, h = right - left, top - bottom
+    return {
+        0: [w, 0, 0, -h, left, top],          # top left is (left, top)
+        90: [0, h, w, 0, left, bottom],       # top left is (left, bottom)
+        180: [-w, 0, 0, h, right, bottom],    # top left is (right, bottom)
+        270: [0, -h, -w, 0, right, top],      # top left is (right, top)
+    }[rotation % 360]
 
 
 def where(url: str | None) -> str:

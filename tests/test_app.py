@@ -544,6 +544,7 @@ def test_only_the_apps_page_is_answered(api, doc):
     window.url = "https://example.com/"
     for call in (lambda: api.catalog(), lambda: api.file_info(str(doc)),
                  lambda: api.thumbnail(str(doc)), lambda: api.form_fields(str(doc)),
+                 lambda: api.page_view(str(doc), 1),
                  lambda: api.run("pdf_info", {"input_path": str(doc)}),
                  lambda: api.choose_files(), lambda: api.choose_save(),
                  lambda: api.choose_folder(), lambda: api.reveal(str(doc)),
@@ -553,6 +554,109 @@ def test_only_the_apps_page_is_answered(api, doc):
     assert api.catalog() == A.REFUSED
     window.url = None
     assert api.catalog()["screens"]
+
+
+def test_every_method_the_page_can_call_is_guarded():
+    public = [n for n in dir(A.Api) if not n.startswith("_") and callable(getattr(A.Api, n))]
+    assert "page_view" in public
+    for name in public:
+        assert getattr(getattr(A.Api, name), "__wrapped__", None), f"{name} isn't guarded"
+
+
+# --------------------------------------------------------------------------- #
+# The page view (Redact's boxes)
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("rotation, corners", [
+    # the picture's top left, top right and bottom left, on the page
+    (0, [(10, 800), (510, 800), (10, 20)]),
+    (90, [(10, 20), (10, 800), (510, 20)]),
+    (180, [(510, 20), (10, 20), (510, 800)]),
+    (270, [(510, 800), (510, 20), (10, 800)]),
+    (-90, [(510, 800), (510, 20), (10, 800)]),
+])
+def test_placement_takes_the_pictures_corners_to_the_pages(rotation, corners):
+    a, b, c, d, e, f = A.placement([10, 20, 510, 800], rotation)
+
+    def at(u, v):
+        return (a * u + c * v + e, b * u + d * v + f)
+    assert [at(0, 0), at(1, 0), at(0, 1)] == corners
+
+
+def test_a_page_as_the_page_view_shows_it(api, doc):
+    view = api.page_view(str(doc), 2)
+    assert view["image"].startswith("data:image/png;base64,")
+    assert (view["page"], view["pages"]) == (2, 5)
+    assert max(view["width"], view["height"]) == A.PAGE_PX
+    assert view["place"] == pytest.approx(A.placement([0, 0, 595.276, 841.89], 0), abs=0.01)  # A4
+
+
+@pytest.mark.parametrize("page, problem", [(0, "page must be 1 to 5"), (6, "page must be 1 to 5"),
+                                           ("2", "page must be 1 to 5")])
+def test_a_page_that_isnt_there(api, doc, page, problem):
+    assert api.page_view(str(doc), page) == {"error": problem}
+
+
+def test_a_page_of_a_locked_pdf(api, make_encrypted):
+    locked = make_encrypted(password="pw")
+    assert "error" in api.page_view(str(locked), 1)
+    assert api.page_view(str(locked), 1, "pw")["pages"] == 3
+
+
+def test_a_page_view_that_fails_unexpectedly(api, doc, monkeypatch):
+    from paperboy.engine import render
+
+    def broken(*args):
+        raise RuntimeError("boom")
+    monkeypatch.setattr(render, "page_picture", broken)
+    assert api.page_view(str(doc), 1) == {"error": "Paperboy couldn't show this page"}
+
+
+def _secret_pdf(path, rotation, crop):
+    """A red SECRET and a black KEEP, on a page turned by *rotation*, cropped to *crop*."""
+    import pikepdf
+    from reportlab.pdfgen import canvas
+    c = canvas.Canvas(str(path), pagesize=(612, 792))
+    c.setFont("Helvetica", 28)
+    c.setFillColorRGB(1, 0, 0)
+    c.drawString(120, 600, "SECRET")
+    c.setFillColorRGB(0, 0, 0)
+    c.drawString(300, 150, "KEEP")
+    c.save()
+    with pikepdf.open(path, allow_overwriting_input=True) as pdf:
+        pdf.pages[0].obj.Rotate = rotation
+        if crop:
+            pdf.pages[0].obj.CropBox = pikepdf.Array(crop)
+        pdf.save(path)
+    return path
+
+
+@pytest.mark.parametrize("crop", [None, [50, 40, 562, 752]])
+@pytest.mark.parametrize("rotation", [0, 90, 180, 270])
+def test_a_box_drawn_on_the_picture_redacts_what_it_covers(api, tmp_path, rotation, crop):
+    """As the page does: a box drawn over SECRET on the page's picture, placed on the
+    page, redacts SECRET and nothing else, however the page is turned or cropped."""
+    src = _secret_pdf(tmp_path / "secret.pdf", rotation, crop)
+    view = api.page_view(str(src), 1)
+    data = base64.b64decode(view["image"].split(",", 1)[1])
+    image = Image.open(io.BytesIO(data)).convert("RGB")
+    w, h = image.size
+    red = [(x, y) for y in range(h) for x in range(w)
+           if image.getpixel((x, y))[0] > 180 and image.getpixel((x, y))[1] < 90]
+    u0, v0 = (min(x for x, _ in red) - 4) / w, (min(y for _, y in red) - 4) / h
+    u1, v1 = (max(x for x, _ in red) + 4) / w, (max(y for _, y in red) + 4) / h
+    a, b, c, d, e, f = view["place"]
+    corners = [(a * u + c * v + e, b * u + d * v + f) for u, v in ((u0, v0), (u1, v1))]
+    rect = [min(x for x, _ in corners), min(y for _, y in corners),
+            max(x for x, _ in corners), max(y for _, y in corners)]
+    assert rect == pytest.approx([119, 598, 235, 622], abs=3)   # around SECRET, on the page
+    out = tmp_path / "out.pdf"
+    reply = api.run("redact_pdf", {"input_path": str(src), "output_path": str(out),
+                                   "areas": [{"page": 1, "rect": rect}], "rasterize": "never"})
+    assert reply["result"]["pages"][0]["text_removed"] > 0
+    text = api.run("extract_text", {"input_path": str(out)})["result"]["text"]
+    assert "SECRET" not in text and "KEEP" in text
 
 
 def test_dialogs_before_the_window_opens(api):
