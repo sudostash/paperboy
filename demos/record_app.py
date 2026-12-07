@@ -4,8 +4,9 @@ browser (see app_harness.py), with a pointer drawn so viewers can follow the cli
     python demos/record_app.py            # writes out/videos/app.webm
     python demos/record_app.py --headed   # watch it record
 
-It turns two receipts and a photo into one PDF, merges three PDFs in a new order, and
-stamps DRAFT across a proposal. The system's file dialogs can't be filmed, so picking
+It turns two receipts and a photo into one PDF, merges three PDFs in a new order,
+stamps DRAFT across a proposal, and redacts a customer's name and signature by drawing
+boxes over them. The system's file dialogs can't be filmed, so picking
 files is shown as the app's own Add files button answering with the sample files.
 """
 from __future__ import annotations
@@ -99,11 +100,41 @@ class Film:
             text, delay=70 if self.pause else 0)
         self.wait(0.4)
 
+    def drag(self, selector: str, box: tuple[float, float, float, float]) -> None:
+        """Draw a box on *selector* (the page view's picture) from its (u0, v0) to (u1,
+        v1), fractions of it, with the pointer following."""
+        self.page.locator(selector).scroll_into_view_if_needed()
+        area = self.page.locator(selector).bounding_box()
+        u0, v0, u1, v1 = box
+        x0, y0 = area["x"] + area["width"] * u0, area["y"] + area["height"] * v0
+        x1, y1 = area["x"] + area["width"] * u1, area["y"] + area["height"] * v1
+        dot = ("([x, y]) => { const d = document.getElementById('demo-pointer');"
+               " d.style.left = x + 'px'; d.style.top = y + 'px'; }")
+        self.page.evaluate(dot, [x0, y0])
+        self.wait(0.7)
+        self.page.mouse.move(x0, y0)
+        self.page.mouse.down()
+        self.page.evaluate("document.getElementById('demo-pointer').style.transition = 'none'")
+        for i in range(1, 13):
+            x, y = x0 + (x1 - x0) * i / 12, y0 + (y1 - y0) * i / 12
+            self.page.mouse.move(x, y)
+            self.page.evaluate(dot, [x, y])
+            self.wait(0.05)
+        self.page.mouse.up()
+        self.page.evaluate("document.getElementById('demo-pointer').style.transition = ''")
+        self.wait(0.6)
+
     def run(self) -> None:
         self.click("button.primary")
         self.page.wait_for_selector(".status .callout", timeout=60_000)
         self.page.locator(".status").scroll_into_view_if_needed()
         self.wait(2.5)
+
+
+# Where case-file.pdf (demo_pdfs.build_case_file) has the customer's name and signature,
+# as fractions across and down its page.
+NAME = (0.105, 0.17, 0.4, 0.196)
+SIGNATURE = (0.1, 0.435, 0.5, 0.519)
 
 
 def play(page, folder: Path, pause: float) -> None:
@@ -136,6 +167,18 @@ def play(page, folder: Path, pause: float) -> None:
     page.wait_for_selector("#screen .file img")
     film.type("[data-field=text] input", "DRAFT")
     film.run()
+
+    # A customer's name and scanned signature, boxed on the page and redacted.
+    page.fill("#search", "")
+    film.type("#search", "redact")
+    film.click("#menu button[data-tool=redact_pdf]")
+    film.click("[data-field=input_path] button:has-text('Choose…')")
+    page.wait_for_selector(".pageview img")
+    film.wait(1)
+    film.drag(".pageview img", NAME)
+    film.drag(".pageview img", SIGNATURE)
+    film.wait(1)
+    film.run()
     film.wait(1.5)
 
 
@@ -154,13 +197,14 @@ def record(out: Path = OUT, headed: bool = False, pause: float = 1.0,
     folder = workspace()
     try:
         names = ["receipt-taxi.jpg", "receipt-hotel.jpg", "lease-photo.jpg", "report.pdf",
-                 "invoice.pdf", "quote.pdf", "proposal.pdf"]
+                 "invoice.pdf", "quote.pdf", "proposal.pdf", "case-file.pdf"]
         demo_pdfs.build(names, folder)
         api = Picker([
             [str(folder / n) for n in ("receipt-hotel.jpg", "receipt-taxi.jpg",
                                        "lease-photo.jpg")],
             [str(folder / n) for n in ("report.pdf", "invoice.pdf", "quote.pdf")],
             [str(folder / "proposal.pdf")],
+            [str(folder / "case-file.pdf")],
         ])
         videos = out / "videos"
         raw = out / "app" / "raw"

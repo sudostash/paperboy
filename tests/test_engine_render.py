@@ -481,3 +481,76 @@ def test_form_field_values_are_rendered(tmp_path, settings):
     im = _decode(png).convert("L")
     field = im.crop((20, 120 - 80, 280, 120 - 40))  # the field's area, top-down
     assert field.getextrema()[0] < 100  # dark text pixels are present
+
+
+# --------------------------------------------------------------------------- #
+# page_picture: one page, and where its pixels are on the page (the app's Redact)
+# --------------------------------------------------------------------------- #
+
+
+def _turned(path, rotation=0, crop=None, media=None):
+    with pikepdf.open(path, allow_overwriting_input=True) as pdf:
+        page = pdf.pages[0].obj
+        if rotation:
+            page.Rotate = rotation
+        if crop:
+            page.CropBox = pikepdf.Array(crop)
+        if media:
+            page.MediaBox = pikepdf.Array(media)
+        pdf.save(path)
+    return path
+
+
+def test_page_picture_is_the_page_fitted_to_its_long_side(tmp_path, settings):
+    src = _marked_pdf(tmp_path / "m.pdf", pages=2)
+    info, png = render.page_picture(src, settings, 2, 600)
+    image = Image.open(io.BytesIO(png))
+    assert image.format == "PNG" and max(image.size) == 600
+    assert info == {"page": 2, "total_pages": 2, "width_px": image.width,
+                    "height_px": image.height, "box": [0.0, 0.0, 595.0, 842.0],
+                    "rotation": 0}
+    assert image.getpixel((5, image.height - 5))[:3] == (0, 0, 0)   # the square, bottom left
+
+
+@pytest.mark.parametrize("rotation", [90, 180, 270, -90, 450])
+def test_page_picture_says_how_the_page_was_turned(tmp_path, settings, rotation):
+    src = _turned(_marked_pdf(tmp_path / "m.pdf", pages=1), rotation)
+    info, png = render.page_picture(src, settings, 1, 400)
+    assert info["rotation"] == rotation % 360
+    turned = rotation % 180 != 0
+    image = Image.open(io.BytesIO(png))
+    assert (image.width > image.height) == turned               # shown upright
+
+
+def test_page_picture_box_is_the_crop_box_within_the_media_box(tmp_path, settings):
+    src = _turned(_marked_pdf(tmp_path / "m.pdf", pages=1), crop=[-20, 40, 500, 900])
+    info, _ = render.page_picture(src, settings, 1, 400)
+    assert info["box"] == [0.0, 40.0, 500.0, 842.0]
+
+
+@pytest.mark.parametrize("page", [0, 4, True, "1"])
+def test_page_picture_needs_a_page_of_the_file(tmp_path, settings, page):
+    src = _marked_pdf(tmp_path / "m.pdf", pages=3)
+    with pytest.raises(PdfUserError, match="page must be 1 to 3"):
+        render.page_picture(src, settings, page, 400)
+
+
+@pytest.mark.parametrize("side", [199, 2001])
+def test_page_picture_size_is_limited(tmp_path, settings, side):
+    src = _marked_pdf(tmp_path / "m.pdf", pages=1)
+    with pytest.raises(PdfUserError, match="max_side_px"):
+        render.page_picture(src, settings, 1, side)
+
+
+def test_page_picture_of_a_locked_pdf_needs_its_password(make_encrypted, settings):
+    src = make_encrypted(password="pw", pages=2)
+    with pytest.raises(PdfUserError):
+        render.page_picture(src, settings, 1, 400)
+    info, _ = render.page_picture(src, settings, 1, 400, "pw")
+    assert info["total_pages"] == 2
+
+
+def test_page_picture_of_a_page_with_nothing_to_show(tmp_path, settings):
+    src = _turned(_marked_pdf(tmp_path / "m.pdf", pages=1), crop=[700, 900, 800, 1000])
+    with pytest.raises(PdfUserError, match="Page 1 has nothing to show"):
+        render.page_picture(src, settings, 1, 400)

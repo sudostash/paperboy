@@ -7,6 +7,19 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- Redact by drawing, in the app: the Redact screen shows the PDF's pages, and boxes
+  dragged over anything on them (a name, a signature, a photo) are removed from the
+  file as `redact_pdf` removes areas. Previous and Next move between pages, each box
+  has a button that takes it away, and a locked PDF's pages show once its password is
+  typed. Each page comes with where its pixels are on the page (its crop box within its
+  media box, and its rotation), so a box lands on what it covers however the page is
+  turned or cropped, and what is shown boxed is exactly what is redacted (rects are
+  rounded outward). Boxes belong to the file and page they were drawn on: choosing
+  another file drops them at once. New `engine.render.page_picture` (for the app, not a tool); the app video
+  shows it.
+- The app no longer runs a tool while a file just chosen is still being read (it says
+  so instead), and a screen's fields that read the file (the form's fields, document
+  properties, the pages to draw on) forget the last file as soon as another is chosen.
 - Paperboy.app: the desktop app as a Mac app, opened from the Finder, the Dock or
   Spotlight, with its own Python and every part of Paperboy (the `scan` extra too).
   `packaging/macos/build.sh` builds it with PyInstaller, unsigned for now, and ends with

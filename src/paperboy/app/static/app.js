@@ -205,9 +205,12 @@
         shell.error(`Choose ${field.accept.one} (${field.accept.extensions.join(", ")})`);
         return;
       }
-      info = { path, name: basename(path), size: 0, pages: null, kind: "", pending: true };
+      const reading = { path, name: basename(path), size: 0, pages: null, kind: "", pending: true };
+      info = reading;
       render();
+      changes.fire();                 // what was read from the last file no longer holds
       const got = await api.file_info(path);
+      if (info !== reading) return;   // another file was chosen meanwhile
       info = got.error ? { path, name: basename(path), error: got.error } : got;
       render();
       changes.fire();
@@ -219,8 +222,11 @@
     render();
     return {
       field, el: shell.el, error: shell.error, changed: changes.on,
-      get: () => (info ? info.path : undefined),
-      files: () => (info && !info.error ? [info] : []),
+      get() {
+        if (info && info.pending) throw new Error("Still reading this file; try again in a moment");
+        return info ? info.path : undefined;
+      },
+      files: () => (info && !info.error && !info.pending ? [info] : []),
       add: (paths) => set(paths[0]),
       refreshThumb: (password) => {
         const box = zone.querySelector(".thumb");
@@ -678,6 +684,166 @@
              } };
   }
 
+  // Boxes drawn on a PDF's pages (Redact's areas). Each page is shown as a picture with
+  // "place", which takes a point of it (fractions across and down) to the page's own
+  // coordinates; a box is kept as fractions, with its page's place, and sent as a rect.
+  const MIN_BOX = 0.004;          // smaller than this (a click) isn't a box
+
+  function areasWidget(field, linked, password) {
+    const box = h("div", { class: "areas" });
+    const shell = fieldShell(field, box, null);
+    let file = null;                  // the PDF shown: {path, pages}
+    let page = 1;
+    let views = new Map();            // page → page_view reply, for this file and password
+    let showing = 0;                  // only the latest page asked for is shown
+    const drawn = new Map();          // page → {place, boxes: [[u0, v0, u1, v1]]}
+
+    const prev = h("button", { type: "button", class: "btn small", text: "‹ Previous",
+                               onclick: () => go(page - 1) });
+    const next = h("button", { type: "button", class: "btn small", text: "Next ›",
+                               onclick: () => go(page + 1) });
+    const where = h("span", { class: "muted", "aria-live": "polite" });
+    const count = h("span", { class: "area-count", "aria-live": "polite" });
+    const clear = h("button", { type: "button", class: "btn small", text: "Clear all",
+                                onclick: () => { drawn.clear(); paint(); } });
+    const bar = h("div", { class: "area-bar" }, prev, where, next, count, clear);
+    const pane = h("div", { class: "pageview" });
+    // The picture and the boxes on it share one frame the size of the picture, so a
+    // box is placed, and measured, against exactly what is shown.
+    const stage = h("div", { class: "pageframe" });
+
+    function total() { let n = 0; drawn.forEach((d) => { n += d.boxes.length; }); return n; }
+
+    function summary() {
+      const n = total();
+      const pages = [...drawn.keys()].filter((k) => drawn.get(k).boxes.length).sort((a, b) => a - b);
+      count.textContent = n ? `${n} box${n === 1 ? "" : "es"} on page${pages.length === 1 ? "" : "s"} ${pages.join(", ")}` : "";
+      clear.hidden = !n;
+    }
+
+    function paint() {
+      // The boxes on the page showing, each with a button that removes it.
+      stage.querySelectorAll(".area").forEach((el) => el.remove());
+      const mine = drawn.get(page);
+      (mine ? mine.boxes : []).forEach((b, i) => {
+        const el = h("div", { class: "area" },
+          h("button", { type: "button", class: "area-remove", text: "✕",
+                        "aria-label": `Remove box ${i + 1} on page ${page}`, title: "Remove",
+                        onpointerdown: (e) => e.stopPropagation(),
+                        onclick: () => { mine.boxes.splice(i, 1); paint(); } }));
+        place(el, b);
+        stage.append(el);
+      });
+      summary();
+    }
+
+    function place(el, [u0, v0, u1, v1]) {
+      Object.assign(el.style, { left: `${u0 * 100}%`, top: `${v0 * 100}%`,
+                                width: `${(u1 - u0) * 100}%`, height: `${(v1 - v0) * 100}%` });
+    }
+
+    async function go(n) {
+      if (!file || n < 1 || (file.pages && n > file.pages)) return;
+      page = n;
+      const mine = ++showing;
+      prev.disabled = n <= 1;
+      next.disabled = !!file.pages && n >= file.pages;
+      where.textContent = file.pages ? `Page ${n} of ${file.pages}` : `Page ${n}`;
+      let view = views.get(n);
+      if (!view) {
+        pane.replaceChildren(h("p", { class: "muted pageview-note", text: "Showing the page…" }));
+        view = await api.page_view(file.path, n, password && password.get() || null)
+          .catch(() => ({ error: "Paperboy couldn't show this page" }));
+        if (mine !== showing) return;
+        if (view.error) { pane.replaceChildren(h("p", { class: "error pageview-note", text: view.error })); return; }
+        views.set(n, view);
+        if (!file.pages) { file.pages = view.pages; go(n); return; }
+      }
+      stage.replaceChildren(h("img", { src: view.image, alt: `Page ${n}`, draggable: "false" }));
+      pane.replaceChildren(stage);
+      paint();
+    }
+
+    function at(e) {
+      const r = stage.querySelector("img").getBoundingClientRect();
+      return [Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)),
+              Math.min(1, Math.max(0, (e.clientY - r.top) / r.height))];
+    }
+
+    stage.addEventListener("pointerdown", (e) => {
+      const view = views.get(page);
+      if (e.button !== 0 || !view || !stage.querySelector("img")) return;
+      e.preventDefault();
+      const onPage = page, onFile = file, start = at(e);
+      const el = h("div", { class: "area drawing" });
+      stage.append(el);
+      stage.setPointerCapture(e.pointerId);
+      const rect = (end) => [Math.min(start[0], end[0]), Math.min(start[1], end[1]),
+                             Math.max(start[0], end[0]), Math.max(start[1], end[1])];
+      let last = start;
+      const move = (ev) => { last = at(ev); place(el, rect(last)); };
+      const up = (ev) => {
+        stage.removeEventListener("pointermove", move);
+        stage.removeEventListener("pointerup", up);
+        stage.removeEventListener("pointercancel", up);
+        el.remove();
+        if (page !== onPage || file !== onFile) return;   // moved on while drawing
+        const b = rect(ev.type === "pointercancel" ? last : at(ev));
+        if (b[2] - b[0] < MIN_BOX || b[3] - b[1] < MIN_BOX) return;
+        if (!drawn.has(page)) drawn.set(page, { place: view.place, boxes: [] });
+        drawn.get(page).boxes.push(b);
+        paint();
+      };
+      place(el, rect(start));
+      stage.addEventListener("pointermove", move);
+      stage.addEventListener("pointerup", up);
+      stage.addEventListener("pointercancel", up);
+    });
+
+    function load() {
+      const f = linked.files()[0];
+      drawn.clear();
+      views = new Map();
+      showing++;
+      file = f && f.kind === "pdf" ? { path: f.path, pages: f.pages } : null;
+      if (!file) {
+        box.replaceChildren(h("p", { class: "muted", text: "Choose a PDF to see its pages here." }));
+        return;
+      }
+      pane.replaceChildren();
+      box.replaceChildren(h("p", { class: "help area-how",
+        text: "Drag a box over anything on a page: it's removed from the file, not just covered. " +
+              "Cover whole words: a box that cuts through letters turns its page into a picture, " +
+              "whose text can't be selected. Use Previous and Next to move between pages." }), bar, pane);
+      go(1);
+    }
+    linked.changed(load);
+    if (password) password.input.addEventListener("change", () => {
+      views = new Map();              // the boxes stay: the pages are the same
+      if (file) go(page);
+    });
+    load();
+
+    return { field, el: shell.el, error: shell.error,
+             get() {
+               if (drawn.size && (!file || linked.get() !== file.path)) {
+                 throw new Error("The PDF changed after the boxes were drawn; draw them again");
+               }
+               const out = [];
+               [...drawn.keys()].sort((a, b) => a - b).forEach((n) => {
+                 const { place: [a, b, c, d, e, f], boxes } = drawn.get(n);
+                 for (const [u0, v0, u1, v1] of boxes) {
+                   const p = [[u0, v0], [u1, v1]].map(([u, v]) => [a * u + c * v + e, b * u + d * v + f]);
+                   // Rounded outward, so a box is never smaller than the one drawn.
+                   const lo = (x) => Math.floor(x * 100) / 100, hi = (x) => Math.ceil(x * 100) / 100;
+                   out.push({ page: n, rect: [lo(Math.min(p[0][0], p[1][0])), lo(Math.min(p[0][1], p[1][1])),
+                                              hi(Math.max(p[0][0], p[1][0])), hi(Math.max(p[0][1], p[1][1]))] });
+                 }
+               });
+               return out.length ? out : undefined;
+             } };
+  }
+
   function buildWidget(field, screen, built) {
     const linked = field.of ? built.find((w) => w.field.name === field.of) : null;
     const password = built.find((w) => w.field.kind === "password" && w.field.of === field.of);
@@ -698,6 +864,8 @@
       case "rows": return rowsWidget(field);
       case "metadata": return metadataWidget(field, built.find((w) => w.field.name === "input_path"),
                                               built.find((w) => w.field.name === "password"));
+      case "areas": return areasWidget(field, linked,
+                                       built.find((w) => w.field.kind === "password" && w.field.of === field.of) || password);
       case "formvalues": return formValuesWidget(field, linked,
                                                  built.find((w) => w.field.kind === "password" && w.field.of === field.of) || password);
       default: throw new Error(`Unknown field kind ${field.kind}`);
@@ -711,8 +879,8 @@
     if (!screen) return;
     const widgets = [];
     // Passwords go after the files they open, but are built first where a field reads them.
-    const order = screen.fields.slice().sort((a, b) =>
-      (a.kind === "formvalues" || a.kind === "metadata") - (b.kind === "formvalues" || b.kind === "metadata"));
+    const reads = (f) => ["formvalues", "metadata", "areas"].includes(f.kind);
+    const order = screen.fields.slice().sort((a, b) => reads(a) - reads(b));
     for (const f of order) widgets.push(buildWidget(f, screen, widgets));
     widgets.sort((a, b) => screen.fields.indexOf(a.field) - screen.fields.indexOf(b.field));
     current = { screen, widgets };
@@ -814,6 +982,11 @@
     if (typeof result.output === "string") head.push(h("div", {}, "Saved as:"), savedRow(result.output, false));
     if (typeof result.output_dir === "string") head.push(h("div", {}, "Saved in:"), savedRow(result.output_dir, true));
     const skip = new Set(["output", "output_dir", "path", "pictures"]);
+    if (screen.tool === "redact_pdf" && result.pages_searched === 0) {
+      // Only boxes were drawn: nothing was searched, so the search's figures say nothing.
+      ["pages_searched", "match_count", "matches", "matches_truncated", "pages_without_text"]
+        .forEach((k) => skip.add(k));
+    }
     const body = details(result, skip);
     const pics = Array.isArray(result.pictures) && result.pictures.length
       ? [h("h3", { text: "What changed" }),

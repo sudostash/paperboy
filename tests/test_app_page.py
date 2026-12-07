@@ -697,3 +697,209 @@ def test_only_the_latest_file_fills_the_form(app, doc, tmp_path):
     app.wait_for_timeout(500)
     assert "no fields" in field(app, "values").inner_text()
     assert field(app, "values").locator("input[type=text]").count() == 0
+
+
+# --------------------------------------------------------------------------- #
+# Redact: boxes drawn on the pages
+# --------------------------------------------------------------------------- #
+
+
+def letter(path: Path, pages: int = 2) -> Path:
+    """Page 1: an account number near the top, a line to keep near the bottom."""
+    from reportlab.pdfgen import canvas
+    c = canvas.Canvas(str(path), pagesize=(612, 792))
+    c.setFont("Helvetica", 28)
+    for n in range(1, pages + 1):
+        if n == 1:
+            c.drawString(100, 650, "Account 12345678")
+            c.drawString(100, 300, "Keep this line")
+        else:
+            c.drawString(100, 650, f"Page {n} text")
+        c.showPage()
+    c.save()
+    return path
+
+
+def draw(page, u0, v0, u1, v1):
+    """Drag a box on the page showing, from (u0, v0) to (u1, v1): fractions of it."""
+    page.locator(".pageview").scroll_into_view_if_needed()   # as someone would, to see it
+    img = page.locator(".pageview img").bounding_box()
+    x = lambda u: img["x"] + img["width"] * u            # noqa: E731
+    y = lambda v: img["y"] + img["height"] * v           # noqa: E731
+    page.mouse.move(x(u0), y(v0))
+    page.mouse.down()
+    page.mouse.move(x((u0 + u1) / 2), y((v0 + v1) / 2), steps=4)
+    page.mouse.move(x(u1), y(v1), steps=4)
+    page.mouse.up()
+
+
+ACCOUNT = (95 / 612, (792 - 680) / 792, 340 / 612, (792 - 640) / 792)   # around it, on page 1
+
+
+def test_redact_asks_for_a_pdf_to_draw_on(app):
+    show(app, "redact_pdf")
+    assert "Choose a PDF to see its pages here" in field(app, "areas").inner_text()
+
+
+def test_drawing_a_box_redacts_what_it_covers(app, tmp_path):
+    src = letter(tmp_path / "letter.pdf")
+    show(app, "redact_pdf")
+    drop(app, src)
+    app.wait_for_selector(".pageview img")
+    assert "Page 1 of 2" in app.inner_text(".area-bar")
+    draw(app, *ACCOUNT)
+    assert app.inner_text(".area-count") == "1 box on page 1"
+    assert app.locator(".pageview .area").count() == 1
+    status = run(app)
+    assert "Done" in status and "Match count" not in status   # nothing was searched
+    reader = PdfReader(tmp_path / "letter_redacted.pdf")
+    assert "Account" not in reader.pages[0].extract_text()
+    assert "Keep this line" in reader.pages[0].extract_text()
+    assert "Page 2 text" in reader.pages[1].extract_text()
+
+
+def test_boxes_on_several_pages_and_taking_them_away(app, tmp_path):
+    show(app, "redact_pdf")
+    drop(app, letter(tmp_path / "letter.pdf", pages=3))
+    app.wait_for_selector(".pageview img")
+    prev, nxt = app.locator(".area-bar button", has_text="Previous"), app.locator(
+        ".area-bar button", has_text="Next")
+    assert prev.is_disabled() and app.locator(".area-bar button", has_text="Clear all").is_hidden()
+    draw(app, 0.5, 0.5, 0.5005, 0.5005)                     # a click: no box
+    assert app.locator(".pageview .area").count() == 0
+    draw(app, *ACCOUNT)
+    nxt.click()
+    app.wait_for_selector(".pageview img[alt='Page 2']")
+    assert app.locator(".pageview .area").count() == 0       # page 2's own boxes
+    draw(app, 0.1, 0.1, 0.4, 0.2)
+    draw(app, 0.4, 0.7, 0.2, 0.6)                            # drawn upwards and leftwards
+    assert app.inner_text(".area-count") == "3 boxes on pages 1, 2"
+    nxt.click()
+    app.wait_for_selector(".pageview img[alt='Page 3']")
+    assert nxt.is_disabled()
+    prev.click()
+    prev.click()
+    app.wait_for_selector(".pageview img[alt='Page 1']")
+    assert app.locator(".pageview .area").count() == 1       # still there
+    app.click("[aria-label='Remove box 1 on page 1']")
+    assert app.inner_text(".area-count") == "2 boxes on page 2"
+    app.click(".area-bar button:has-text('Clear all')")
+    assert app.inner_text(".area-count") == ""
+    show(app, "redact_pdf")                                  # nothing to redact now
+    drop(app, letter(tmp_path / "letter.pdf"))
+    app.wait_for_selector(".pageview img")
+    assert "Give texts, patterns or areas" in run(app)
+
+
+def test_the_boxes_sent_are_on_the_page_in_its_own_coordinates(app, tmp_path):
+    sent = []
+    real = app.api.run
+    app.api.run = lambda tool, args: sent.append(args) or real(tool, args)
+    show(app, "redact_pdf")
+    drop(app, letter(tmp_path / "letter.pdf"))
+    app.wait_for_selector(".pageview img")
+    draw(app, 0.25, 0.5, 0.75, 0.75)
+    run(app)
+    (area,) = sent[-1]["areas"]
+    assert area["page"] == 1
+    assert area["rect"] == pytest.approx([153, 198, 459, 396], abs=3)   # x 612/4.., y up
+
+
+def test_a_new_file_starts_without_boxes(app, tmp_path):
+    show(app, "redact_pdf")
+    drop(app, letter(tmp_path / "one.pdf"))
+    app.wait_for_selector(".pageview img")
+    draw(app, *ACCOUNT)
+    drop(app, letter(tmp_path / "two.pdf", pages=1))
+    app.wait_for_selector("#screen .file .name:has-text('two.pdf')")
+    app.wait_for_selector(".pageview img")
+    assert app.locator(".pageview .area").count() == 0
+    assert "Page 1 of 1" in app.inner_text(".area-bar")
+
+
+def test_the_pages_of_a_locked_pdf_show_with_its_password(app, make_encrypted):
+    show(app, "redact_pdf")
+    drop(app, make_encrypted(password="pw", pages=2))
+    app.wait_for_selector(".pageview .error")
+    pw = field(app, "password").locator("input")
+    pw.fill("pw")
+    pw.dispatch_event("change")
+    app.wait_for_selector(".pageview img")
+    assert "Page 1 of 2" in app.inner_text(".area-bar")
+    draw(app, 0.1, 0.1, 0.5, 0.2)
+    assert "Done" in run(app)
+
+
+def test_boxes_never_go_to_a_file_still_being_read(app, tmp_path):
+    """Boxes drawn on one PDF are dropped as soon as another is chosen, and nothing
+    runs until the new one has been read."""
+    sent = []
+    real = app.api.run
+    app.api.run = lambda tool, args: sent.append(args) or real(tool, args)
+    show(app, "redact_pdf")
+    drop(app, letter(tmp_path / "a.pdf"))
+    app.wait_for_selector(".pageview img")
+    draw(app, *ACCOUNT)
+    app.evaluate("""() => {                        // a large file: slow to read
+        const api = window.pywebview.api, read = api.file_info.bind(api);
+        api.file_info = (p) => new Promise((r) => setTimeout(() => r(read(p)), 1500));
+    }""")
+    drop(app, letter(tmp_path / "b.pdf"))
+    assert app.locator(".pageview .area").count() == 0            # dropped at once
+    app.click("button.primary")
+    assert "Still reading this file" in field(app, "input_path").inner_text()
+    assert sent == []
+    app.wait_for_selector(".pageview img")
+    assert app.locator(".pageview .area").count() == 0
+    assert "Give texts, patterns or areas" in run(app)
+
+
+def test_the_box_redacted_is_the_box_shown(browser, settings, tmp_path, monkeypatch):
+    """At a small window, where the page is shrunk to fit, the rect sent is the box on
+    the screen, to within half a point."""
+    from paperboy.app import api as A
+    monkeypatch.setattr(A, "_launch", lambda argv: True)
+    api = StandIn(settings)
+    sent = []
+    real = api.run
+    api.run = lambda tool, args: sent.append(args) or real(tool, args)
+    page = browser.new_page(viewport={"width": 900, "height": 450})
+    try:
+        app_harness.load(page, api)
+        show(page, "redact_pdf")
+        drop(page, letter(tmp_path / "letter.pdf"))
+        page.wait_for_selector(".pageview img")
+        draw(page, 0.1, 0.02, 0.9, 0.2)                  # near the top
+        draw(page, 0.2, 0.8, 0.7, 0.995)                 # down to the bottom edge
+        img = page.locator(".pageview img").bounding_box()
+        shown = []
+        for box in page.locator(".pageview .area").all():
+            b = box.bounding_box()
+            u0, v0 = (b["x"] - img["x"]) / img["width"], (b["y"] - img["y"]) / img["height"]
+            u1 = (b["x"] + b["width"] - img["x"]) / img["width"]
+            v1 = (b["y"] + b["height"] - img["y"]) / img["height"]
+            shown.append([612 * u0, 792 * (1 - v1), 612 * u1, 792 * (1 - v0)])
+        page.click("button.primary")
+        page.wait_for_selector(".status .callout", timeout=60_000)
+        rects = [a["rect"] for a in sent[-1]["areas"]]
+        assert len(rects) == len(shown) == 2
+        for got, want in zip(rects, shown, strict=True):
+            assert got == pytest.approx(want, abs=0.5)
+            assert got[0] <= want[0] + 0.01 and got[2] >= want[2] - 0.01   # never smaller
+    finally:
+        page.close()
+
+
+def test_a_box_belongs_to_the_page_it_was_started_on(app, tmp_path):
+    show(app, "redact_pdf")
+    drop(app, letter(tmp_path / "letter.pdf"))
+    app.wait_for_selector(".pageview img")
+    app.locator(".pageview").scroll_into_view_if_needed()
+    img = app.locator(".pageview img").bounding_box()
+    app.mouse.move(img["x"] + 20, img["y"] + 20)
+    app.mouse.down()
+    app.mouse.move(img["x"] + 120, img["y"] + 90, steps=3)
+    app.evaluate("document.querySelectorAll('.area-bar button')[1].click()")   # Next
+    app.wait_for_selector(".pageview img[alt='Page 2']")
+    app.mouse.up()
+    assert app.inner_text(".area-count") == ""                 # filed nowhere

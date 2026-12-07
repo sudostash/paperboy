@@ -162,8 +162,9 @@ paperboy app                        # opens the app
 ```
 
 [Watch the app at work](https://github.com/sudostash/paperboy/releases/download/demo-videos/app.webm):
-two receipts and a photo made into one PDF, three PDFs merged in a new order, and a
-proposal stamped DRAFT.
+two receipts and a photo made into one PDF, three PDFs merged in a new order, a
+proposal stamped DRAFT, and a customer's name and signature redacted by boxing them on
+the page.
 
 - **What's in it:** 53 of the tools, in eight groups (Create, Combine & split, Pages,
   Edit, Protect & privacy, Read & export, Fix & archive, Inspect), with a search box
@@ -171,6 +172,12 @@ proposal stamped DRAFT.
   (the AI writes the translation), `view_pages`, `list_pdfs`, `run_pipeline` and
   `batch_process`. Redacting personal data with a review screen comes later; until
   then, **Find personal data** and then **Redact** do the job.
+- **Redact by drawing:** **Redact** shows the PDF's pages; drag a box over anything on
+  a page (a name, a signature, a photo) and it's removed from the file, as `redact_pdf`
+  removes areas. Move between pages with **Previous** and **Next**; each box has a ✕ to
+  take it away. Cover whole words: a box that cuts through letters makes that page a
+  picture of itself, so nothing is left half-covered. Words and patterns can still be
+  typed instead, or as well. Drawing needs a mouse or trackpad.
 - **Passwords:** drop a locked PDF and a password box appears for it. Passwords you type
   in the app stay on this computer, so `PAPERBOY_REQUIRE_PASSWORD_REFERENCES` (which keeps
   passwords out of an AI chat) doesn't apply to it.

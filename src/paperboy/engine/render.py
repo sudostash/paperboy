@@ -285,6 +285,44 @@ def view_pages(
     return {"path": str(path), "total_pages": total, "pages": viewed}, images
 
 
+def page_picture(path: Path, settings: Settings, page: int, max_side_px: int,
+                 password: str | None = None) -> tuple[dict, bytes]:
+    """One page as PNG, fitted so its long side is *max_side_px*, with what places a point
+    of the picture on the page: "box", the part of the page drawn ([left, bottom, right,
+    top] in the page's own coordinates: its crop box within its media box), and
+    "rotation", the clockwise degrees it was turned by to be shown upright.
+
+    Viewing is display, which PDF permissions always allow (as in :func:`view_pages`).
+    """
+    if not VIEW_SIDE_RANGE[0] <= max_side_px <= VIEW_SIDE_RANGE[1]:
+        raise PdfUserError(
+            f"max_side_px must be between {VIEW_SIDE_RANGE[0]} and {VIEW_SIDE_RANGE[1]}")
+    data, total = _plain_copy(path.read_bytes(), settings, password, exporting=False)
+    if isinstance(page, bool) or not isinstance(page, int) or not 1 <= page <= total:
+        raise PdfUserError(f"page must be 1 to {total}")
+    doc = _open(data)
+    try:
+        if min(_page_size(doc, page - 1)) <= 0:
+            raise PdfUserError(f"Page {page} has nothing to show: its crop box is outside "
+                               "its media box")
+        scale = max_side_px * 1.02 / max(_page_size(doc, page - 1))
+        image = _render(doc, page - 1, scale)
+        image.thumbnail((max_side_px, max_side_px))
+        with _PDFIUM_LOCK:
+            p = doc[page - 1]
+            try:
+                box = [float(v) for v in p.get_bbox()]
+                rotation = p.get_rotation() % 360
+            finally:
+                p.close()
+    finally:
+        _close(doc)
+    buf = io.BytesIO()
+    image.save(buf, "PNG")
+    return {"page": page, "total_pages": total, "width_px": image.width,
+            "height_px": image.height, "box": box, "rotation": rotation}, buf.getvalue()
+
+
 def find_blank_pages(
     path: Path,
     settings: Settings,
