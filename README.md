@@ -8,7 +8,7 @@
 
 Encrypt, decrypt, merge, split, reorder, rotate, optimize, repair, convert, and inspect PDFs — straight from your AI assistant.
 
-Built by [Sudo Stash](https://sudostash.com) · MIT licensed · `pip install paperboy-mcp`
+Built by [Sudo Stash](https://sudostash.com) · MIT licensed · not on PyPI yet: [install from source](#install)
 
 <a href="https://github.com/sudostash/paperboy/releases/download/demo-videos/paperboy-promo.mp4"><img src="https://raw.githubusercontent.com/sudostash/paperboy/main/docs/media/product-video.jpg" alt="Watch the 80-second Paperboy product video" width="720"></a>
 
@@ -29,8 +29,13 @@ real-world, damaged, and encrypted PDFs that pure-Python tools choke on.
 
 Working in Claude Desktop in under a minute:
 
+> **Not on PyPI yet.** Paperboy hasn't been published to [PyPI](https://pypi.org), so
+> `pip install paperboy-mcp` and `uvx --from paperboy-mcp` don't work yet. Until it is,
+> install it from this repository, as [Install](#install) shows. The commands below then
+> work as written, from inside the virtualenv.
+
 ```bash
-pip install paperboy-mcp                              # 1. install
+pip install paperboy-mcp                              # 1. install (from source for now: see Install)
 paperboy install claude-desktop --root ~/Documents    # 2. wire it into Claude, scoped to one folder
 ```
 
@@ -262,7 +267,24 @@ Some things to know:
 
 ## Install
 
-Requires Python 3.10+. The quickest path is [`uv`](https://docs.astral.sh/uv/):
+Requires Python 3.10+.
+
+> **Not on PyPI yet.** Paperboy hasn't been published to [PyPI](https://pypi.org), so
+> every `pip install paperboy-mcp` and `uvx --from paperboy-mcp` below fails for now
+> (pip says it can't find the package). Install it from this repository instead:
+>
+> ```bash
+> git clone https://github.com/sudostash/paperboy
+> cd paperboy
+> python3 -m venv .venv               # needs Python 3.10 or newer
+> .venv/bin/pip install -e ".[app]"   # the server and the app; add ,scan for clean_scans
+> .venv/bin/paperboy --help           # or `source .venv/bin/activate`, then `paperboy`
+> ```
+>
+> `paperboy install <client>` works from there (without `--uvx`, which needs PyPI). To
+> make the Mac app instead, see [Paperboy.app](#paperboyapp-macos).
+
+Once it's published, the quickest path will be [`uv`](https://docs.astral.sh/uv/):
 
 ```bash
 uvx --from paperboy-mcp paperboy          # run without installing
@@ -284,7 +306,7 @@ pip install "paperboy-mcp[scan]"
 uvx --from "paperboy-mcp[scan]" paperboy  # or, run with it
 ```
 
-From source:
+From source, for working on Paperboy itself (with the test tools):
 
 ```bash
 git clone https://github.com/sudostash/paperboy
@@ -318,7 +340,8 @@ paperboy install all            --root ~/Documents   # every detected client
 ```
 
 Supported clients: `claude-desktop`, `claude-code`, `cursor`, `windsurf`.
-Add `--uvx` to have the client launch the server via `uvx` (no global install needed).
+Add `--uvx` to have the client launch the server via `uvx` (no global install needed;
+it needs Paperboy on PyPI, so not yet).
 `--root` sets the sandbox directory (see Security). Undo with `paperboy uninstall <client>`.
 
 ```bash
@@ -326,7 +349,8 @@ paperboy list-clients     # show which clients are detected and where their conf
 paperboy config --root ~/Documents   # print a snippet to paste into any other MCP client
 ```
 
-If you haven't installed the package globally, run the installer through uv:
+If you haven't installed the package globally, run the installer through uv (once
+Paperboy is on PyPI):
 
 ```bash
 uvx --from paperboy-mcp paperboy install claude-desktop --root ~/Documents --uvx
@@ -335,7 +359,9 @@ uvx --from paperboy-mcp paperboy install claude-desktop --root ~/Documents --uvx
 ### Manual config
 
 Any MCP client takes the same shape — paste this into its config
-(for Claude Desktop, `claude_desktop_config.json`):
+(for Claude Desktop, `claude_desktop_config.json`). Until Paperboy is on PyPI, use the
+`command` and `args` that `paperboy config --no-uvx --root ~/Documents` prints from
+your install instead of `uvx`:
 
 ```json
 {
