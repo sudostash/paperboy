@@ -704,26 +704,56 @@ def test_only_the_latest_file_fills_the_form(app, doc, tmp_path):
 # --------------------------------------------------------------------------- #
 
 
-def letter(path: Path, pages: int = 2) -> Path:
-    """Page 1: an account number near the top, a line to keep near the bottom."""
+def letter(path: Path, pages: int = 2, sizes=None) -> Path:
+    """Page 1: an account number near the top, a line to keep near the bottom. *sizes*
+    gives each page's (width, height); Letter otherwise."""
     from reportlab.pdfgen import canvas
     c = canvas.Canvas(str(path), pagesize=(612, 792))
     c.setFont("Helvetica", 28)
     for n in range(1, pages + 1):
+        if sizes:
+            c.setPageSize(sizes[n - 1])
         if n == 1:
             c.drawString(100, 650, "Account 12345678")
             c.drawString(100, 300, "Keep this line")
         else:
-            c.drawString(100, 650, f"Page {n} text")
+            c.drawString(100, 450, f"Page {n} text")
         c.showPage()
     c.save()
     return path
 
 
-def draw(page, u0, v0, u1, v1):
-    """Drag a box on the page showing, from (u0, v0) to (u1, v1): fractions of it."""
-    page.locator(".pageview").scroll_into_view_if_needed()   # as someone would, to see it
-    img = page.locator(".pageview img").bounding_box()
+def picture(page, n=1):
+    """Page *n*'s picture in the page view, once it is shown."""
+    page.wait_for_selector(f".pageslot[data-page='{n}'] img")
+    return page.locator(f".pageslot[data-page='{n}'] img")
+
+
+def to_page(page, n):
+    """Scroll the page view to page *n*, as someone would."""
+    page.evaluate("""n => { const v = document.querySelector('.pageview');
+        v.scrollTop = v.querySelector(`.pageslot[data-page='${n}']`).offsetTop; }""", n)
+    picture(page, n)
+
+
+def view_top(page, n):
+    """How far page *n* (its label) is below the top of the page view, in pixels."""
+    return page.evaluate("""n => { const v = document.querySelector('.pageview');
+        const s = v.querySelector(`.pageslot[data-page='${n}']`);
+        return s.getBoundingClientRect().top - v.getBoundingClientRect().top; }""", n)
+
+
+def draw(page, u0, v0, u1, v1, n=1):
+    """Drag a box on page *n* from (u0, v0) to (u1, v1), fractions of it, scrolling it
+    into view first as someone would."""
+    picture(page, n)
+    page.locator(".pageview").scroll_into_view_if_needed()
+    page.evaluate("""([n, v]) => { const view = document.querySelector('.pageview');
+        const img = view.querySelector(`.pageslot[data-page='${n}'] img`);
+        const top = img.getBoundingClientRect().top - view.getBoundingClientRect().top;
+        view.scrollTop += top + img.clientHeight * v - view.clientHeight / 2; }""",
+                  [n, (v0 + v1) / 2])
+    img = picture(page, n).bounding_box()
     x = lambda u: img["x"] + img["width"] * u            # noqa: E731
     y = lambda v: img["y"] + img["height"] * v           # noqa: E731
     page.mouse.move(x(u0), y(v0))
@@ -731,6 +761,14 @@ def draw(page, u0, v0, u1, v1):
     page.mouse.move(x((u0 + u1) / 2), y((v0 + v1) / 2), steps=4)
     page.mouse.move(x(u1), y(v1), steps=4)
     page.mouse.up()
+
+
+def sending(page) -> list[dict]:
+    """The arguments of each tool the page runs, from now on."""
+    sent = []
+    real = page.api.run
+    page.api.run = lambda tool, args: sent.append(args) or real(tool, args)
+    return sent
 
 
 ACCOUNT = (95 / 612, (792 - 680) / 792, 340 / 612, (792 - 640) / 792)   # around it, on page 1
@@ -745,10 +783,11 @@ def test_drawing_a_box_redacts_what_it_covers(app, tmp_path):
     src = letter(tmp_path / "letter.pdf")
     show(app, "redact_pdf")
     drop(app, src)
-    app.wait_for_selector(".pageview img")
+    picture(app, 1)
     assert "Page 1 of 2" in app.inner_text(".area-bar")
     draw(app, *ACCOUNT)
     assert app.inner_text(".area-count") == "1 box on page 1"
+    assert app.inner_text(".pageslot[data-page='1'] .pagelabel") == "Page 1 · 1 box"
     assert app.locator(".pageview .area").count() == 1
     status = run(app)
     assert "Done" in status and "Match count" not in status   # nothing was searched
@@ -758,46 +797,90 @@ def test_drawing_a_box_redacts_what_it_covers(app, tmp_path):
     assert "Page 2 text" in reader.pages[1].extract_text()
 
 
-def test_boxes_on_several_pages_and_taking_them_away(app, tmp_path):
+def test_scrolling_through_the_pages_and_boxing_on_several(app, tmp_path):
     show(app, "redact_pdf")
     drop(app, letter(tmp_path / "letter.pdf", pages=3))
-    app.wait_for_selector(".pageview img")
-    prev, nxt = app.locator(".area-bar button", has_text="Previous"), app.locator(
-        ".area-bar button", has_text="Next")
-    assert prev.is_disabled() and app.locator(".area-bar button", has_text="Clear all").is_hidden()
+    picture(app, 1)
+    assert app.locator(".pageslot").count() == 3
+    assert app.locator(".area-bar button", has_text="Clear all").is_hidden()
     draw(app, 0.5, 0.5, 0.5005, 0.5005)                     # a click: no box
     assert app.locator(".pageview .area").count() == 0
     draw(app, *ACCOUNT)
-    nxt.click()
-    app.wait_for_selector(".pageview img[alt='Page 2']")
-    assert app.locator(".pageview .area").count() == 0       # page 2's own boxes
-    draw(app, 0.1, 0.1, 0.4, 0.2)
-    draw(app, 0.4, 0.7, 0.2, 0.6)                            # drawn upwards and leftwards
+    draw(app, 0.1, 0.1, 0.4, 0.2, n=2)
+    draw(app, 0.4, 0.7, 0.2, 0.6, n=2)                      # drawn upwards and leftwards
     assert app.inner_text(".area-count") == "3 boxes on pages 1, 2"
-    nxt.click()
-    app.wait_for_selector(".pageview img[alt='Page 3']")
-    assert nxt.is_disabled()
-    prev.click()
-    prev.click()
-    app.wait_for_selector(".pageview img[alt='Page 1']")
-    assert app.locator(".pageview .area").count() == 1       # still there
+    assert app.inner_text(".pageslot[data-page='2'] .pagelabel") == "Page 2 · 2 boxes"
+    assert app.locator(".pageslot[data-page='2'] .area").count() == 2
+    to_page(app, 3)
+    app.wait_for_function("document.querySelector('.area-where').textContent === 'Page 3 of 3'")
+    app.click("[aria-label='Go to page 1']")                # the page numbers take you there
+    app.wait_for_function("document.querySelector('.area-where').textContent === 'Page 1 of 3'")
+    assert abs(view_top(app, 1)) < 20
     app.click("[aria-label='Remove box 1 on page 1']")
     assert app.inner_text(".area-count") == "2 boxes on page 2"
+    assert app.inner_text(".pageslot[data-page='1'] .pagelabel") == "Page 1"
     app.click(".area-bar button:has-text('Clear all')")
     assert app.inner_text(".area-count") == ""
+    assert app.locator(".pageview .area").count() == 0
     show(app, "redact_pdf")                                  # nothing to redact now
     drop(app, letter(tmp_path / "letter.pdf"))
-    app.wait_for_selector(".pageview img")
+    picture(app, 1)
     assert "Give texts, patterns or areas" in run(app)
 
 
+def test_the_keyboard_scrolls_the_pages(app, tmp_path):
+    show(app, "redact_pdf")
+    drop(app, letter(tmp_path / "letter.pdf", pages=3))
+    picture(app, 1)
+    view = app.locator(".pageview")
+    assert view.get_attribute("tabindex") == "0" and view.get_attribute("aria-label")
+    view.focus()
+    app.keyboard.press("End")
+    app.wait_for_function("document.querySelector('.area-where').textContent === 'Page 3 of 3'")
+    picture(app, 3)
+
+
+def test_far_pages_are_shown_only_when_scrolled_near(app, tmp_path):
+    shown = []
+    real = app.api.page_view
+    app.api.page_view = lambda path, n, password=None: shown.append(n) or real(path, n, password)
+    show(app, "redact_pdf")
+    drop(app, letter(tmp_path / "long.pdf", pages=14))
+    picture(app, 1)
+    app.wait_for_timeout(700)
+    assert 1 <= len(shown) < 14 and 14 not in shown
+    assert app.locator(".pageslot").count() == 14            # each has its place already
+    to_page(app, 14)
+    draw(app, 0.2, 0.2, 0.6, 0.4, n=14)
+    assert app.inner_text(".area-count") == "1 box on page 14"
+    assert len(shown) == len(set(shown))                     # none shown twice
+    sent = sending(app)
+    run(app)
+    (area,) = sent[-1]["areas"]
+    assert area["page"] == 14                                # the page it was drawn on
+    assert area["rect"] == pytest.approx([122.4, 475.2, 367.2, 633.6], abs=3)
+
+
+def test_the_page_looked_at_stays_put_as_pages_of_another_shape_arrive(app, tmp_path):
+    """Pages not yet shown take the last shown page's shape; when one turns out wider,
+    the pages above change height, and the view keeps the page being looked at still."""
+    sizes = [(612, 792)] + [(792, 612)] * 9                  # one tall page, then wide ones
+    show(app, "redact_pdf")
+    drop(app, letter(tmp_path / "mixed.pdf", pages=10, sizes=sizes))
+    picture(app, 1)
+    app.evaluate("""() => { const v = document.querySelector('.pageview');
+        v.scrollTop = v.querySelector(`.pageslot[data-page='9']`).offsetTop; }""")
+    picture(app, 9)
+    picture(app, 8)                                          # above it, and shorter
+    app.wait_for_timeout(400)
+    assert abs(view_top(app, 9)) < 20
+    assert "Page 9 of 10" in app.inner_text(".area-bar")
+
+
 def test_the_boxes_sent_are_on_the_page_in_its_own_coordinates(app, tmp_path):
-    sent = []
-    real = app.api.run
-    app.api.run = lambda tool, args: sent.append(args) or real(tool, args)
+    sent = sending(app)
     show(app, "redact_pdf")
     drop(app, letter(tmp_path / "letter.pdf"))
-    app.wait_for_selector(".pageview img")
     draw(app, 0.25, 0.5, 0.75, 0.75)
     run(app)
     (area,) = sent[-1]["areas"]
@@ -808,12 +891,12 @@ def test_the_boxes_sent_are_on_the_page_in_its_own_coordinates(app, tmp_path):
 def test_a_new_file_starts_without_boxes(app, tmp_path):
     show(app, "redact_pdf")
     drop(app, letter(tmp_path / "one.pdf"))
-    app.wait_for_selector(".pageview img")
     draw(app, *ACCOUNT)
     drop(app, letter(tmp_path / "two.pdf", pages=1))
     app.wait_for_selector("#screen .file .name:has-text('two.pdf')")
-    app.wait_for_selector(".pageview img")
+    picture(app, 1)
     assert app.locator(".pageview .area").count() == 0
+    assert app.locator(".pageslot").count() == 1
     assert "Page 1 of 1" in app.inner_text(".area-bar")
 
 
@@ -824,21 +907,19 @@ def test_the_pages_of_a_locked_pdf_show_with_its_password(app, make_encrypted):
     pw = field(app, "password").locator("input")
     pw.fill("pw")
     pw.dispatch_event("change")
-    app.wait_for_selector(".pageview img")
+    picture(app, 1)
     assert "Page 1 of 2" in app.inner_text(".area-bar")
-    draw(app, 0.1, 0.1, 0.5, 0.2)
+    assert app.locator(".pageslot").count() == 2
+    draw(app, 0.1, 0.1, 0.5, 0.2, n=2)
     assert "Done" in run(app)
 
 
 def test_boxes_never_go_to_a_file_still_being_read(app, tmp_path):
     """Boxes drawn on one PDF are dropped as soon as another is chosen, and nothing
     runs until the new one has been read."""
-    sent = []
-    real = app.api.run
-    app.api.run = lambda tool, args: sent.append(args) or real(tool, args)
+    sent = sending(app)
     show(app, "redact_pdf")
     drop(app, letter(tmp_path / "a.pdf"))
-    app.wait_for_selector(".pageview img")
     draw(app, *ACCOUNT)
     app.evaluate("""() => {                        // a large file: slow to read
         const api = window.pywebview.api, read = api.file_info.bind(api);
@@ -849,14 +930,14 @@ def test_boxes_never_go_to_a_file_still_being_read(app, tmp_path):
     app.click("button.primary")
     assert "Still reading this file" in field(app, "input_path").inner_text()
     assert sent == []
-    app.wait_for_selector(".pageview img")
+    picture(app, 1)
     assert app.locator(".pageview .area").count() == 0
     assert "Give texts, patterns or areas" in run(app)
 
 
 def test_the_box_redacted_is_the_box_shown(browser, settings, tmp_path, monkeypatch):
-    """At a small window, where the page is shrunk to fit, the rect sent is the box on
-    the screen, to within half a point."""
+    """In a small window, where the page is taller than the view, the rect sent is the
+    box on the screen, to within half a point."""
     from paperboy.app import api as A
     monkeypatch.setattr(A, "_launch", lambda argv: True)
     api = StandIn(settings)
@@ -868,10 +949,9 @@ def test_the_box_redacted_is_the_box_shown(browser, settings, tmp_path, monkeypa
         app_harness.load(page, api)
         show(page, "redact_pdf")
         drop(page, letter(tmp_path / "letter.pdf"))
-        page.wait_for_selector(".pageview img")
         draw(page, 0.1, 0.02, 0.9, 0.2)                  # near the top
         draw(page, 0.2, 0.8, 0.7, 0.995)                 # down to the bottom edge
-        img = page.locator(".pageview img").bounding_box()
+        img = picture(page, 1).bounding_box()
         shown = []
         for box in page.locator(".pageview .area").all():
             b = box.bounding_box()
@@ -890,16 +970,39 @@ def test_the_box_redacted_is_the_box_shown(browser, settings, tmp_path, monkeypa
         page.close()
 
 
-def test_a_box_belongs_to_the_page_it_was_started_on(app, tmp_path):
+def test_a_box_dragged_onto_the_next_page_stays_on_its_own(app, tmp_path):
+    sent = sending(app)
     show(app, "redact_pdf")
     drop(app, letter(tmp_path / "letter.pdf"))
-    app.wait_for_selector(".pageview img")
+    picture(app, 2)
     app.locator(".pageview").scroll_into_view_if_needed()
-    img = app.locator(".pageview img").bounding_box()
+    app.evaluate("""() => { const v = document.querySelector('.pageview');   // the gap mid-view
+        const two = v.querySelector(`.pageslot[data-page='2']`);
+        v.scrollTop = two.offsetTop - v.clientHeight / 2; }""")
+    one, two = picture(app, 1).bounding_box(), picture(app, 2).bounding_box()
+    app.mouse.move(one["x"] + one["width"] * 0.2, one["y"] + one["height"] * 0.9)
+    app.mouse.down()
+    app.mouse.move(two["x"] + two["width"] * 0.6, two["y"] + two["height"] * 0.1, steps=5)
+    app.mouse.up()
+    assert app.inner_text(".area-count") == "1 box on page 1"
+    run(app)
+    (area,) = sent[-1]["areas"]
+    assert area["page"] == 1
+    assert area["rect"][1] == 0                               # cut at page 1's bottom edge
+    assert area["rect"][3] == pytest.approx(792 * 0.1, abs=3)
+
+
+def test_a_box_being_drawn_when_the_file_changes_is_dropped(app, tmp_path):
+    show(app, "redact_pdf")
+    drop(app, letter(tmp_path / "a.pdf"))
+    app.locator(".pageview").scroll_into_view_if_needed()
+    img = picture(app, 1).bounding_box()
     app.mouse.move(img["x"] + 20, img["y"] + 20)
     app.mouse.down()
     app.mouse.move(img["x"] + 120, img["y"] + 90, steps=3)
-    app.evaluate("document.querySelectorAll('.area-bar button')[1].click()")   # Next
-    app.wait_for_selector(".pageview img[alt='Page 2']")
+    drop(app, letter(tmp_path / "b.pdf"))
+    app.wait_for_selector("#screen .file .name:has-text('b.pdf')")
     app.mouse.up()
     assert app.inner_text(".area-count") == ""                 # filed nowhere
+    picture(app, 1)
+    assert app.locator(".pageview .area").count() == 0

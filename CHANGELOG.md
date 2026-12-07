@@ -9,8 +9,11 @@ All notable changes to this project are documented here. The format follows
 ### Added
 - Redact by drawing, in the app: the Redact screen shows the PDF's pages, and boxes
   dragged over anything on them (a name, a signature, a photo) are removed from the
-  file as `redact_pdf` removes areas. Previous and Next move between pages, each box
-  has a button that takes it away, and a locked PDF's pages show once its password is
+  file as `redact_pdf` removes areas. The pages are shown one under another, to scroll
+  through, each as it is scrolled near (the page being looked at stays still as the
+  others arrive); the view says which page is in the middle of it and which pages have
+  boxes, each page number a button that goes back to it. Each box has a button that
+  takes it away, a box stays on the page it was started on, and a locked PDF's pages show once its password is
   typed. Each page comes with where its pixels are on the page (its crop box within its
   media box, and its rotation), so a box lands on what it covers however the page is
   turned or cropped, and what is shown boxed is exactly what is redacted (rects are

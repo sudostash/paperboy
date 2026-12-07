@@ -684,56 +684,70 @@
              } };
   }
 
-  // Boxes drawn on a PDF's pages (Redact's areas). Each page is shown as a picture with
-  // "place", which takes a point of it (fractions across and down) to the page's own
-  // coordinates; a box is kept as fractions, with its page's place, and sent as a rect.
+  // Boxes drawn on a PDF's pages (Redact's areas). The pages are shown one under another,
+  // to scroll through; each is a picture with "place", which takes a point of it
+  // (fractions across and down) to the page's own coordinates. A box is kept as
+  // fractions, with its page's place, and sent as a rect.
   const MIN_BOX = 0.004;          // smaller than this (a click) isn't a box
+  const LETTER = 612 / 792;       // a page's shape (width / height) until one is shown
 
   function areasWidget(field, linked, password) {
     const box = h("div", { class: "areas" });
     const shell = fieldShell(field, box, null);
     let file = null;                  // the PDF shown: {path, pages}
-    let page = 1;
+    let gen = 0;                      // the file or password changed: older replies are dropped
     let views = new Map();            // page → page_view reply, for this file and password
-    let showing = 0;                  // only the latest page asked for is shown
+    let slots = [];                   // slots[n - 1]: page n's {el, frame, label}
+    let queue = [], loading = false;  // pages to show, one at a time
+    let watch = null;                 // shows the pages scrolled near
+    let shape = LETTER;               // the last page shown's, for the pages not yet shown
+    let current = 1;                  // the page in the middle of the view
     const drawn = new Map();          // page → {place, boxes: [[u0, v0, u1, v1]]}
 
-    const prev = h("button", { type: "button", class: "btn small", text: "‹ Previous",
-                               onclick: () => go(page - 1) });
-    const next = h("button", { type: "button", class: "btn small", text: "Next ›",
-                               onclick: () => go(page + 1) });
-    const where = h("span", { class: "muted", "aria-live": "polite" });
+    const where = h("span", { class: "area-where", "aria-live": "polite" });
     const count = h("span", { class: "area-count", "aria-live": "polite" });
     const clear = h("button", { type: "button", class: "btn small", text: "Clear all",
-                                onclick: () => { drawn.clear(); paint(); } });
-    const bar = h("div", { class: "area-bar" }, prev, where, next, count, clear);
-    const pane = h("div", { class: "pageview" });
-    // The picture and the boxes on it share one frame the size of the picture, so a
-    // box is placed, and measured, against exactly what is shown.
-    const stage = h("div", { class: "pageframe" });
+                                onclick: () => { drawn.clear(); slots.forEach((_, i) => paint(i + 1)); } });
+    const bar = h("div", { class: "area-bar" }, where, count, clear);
+    const pane = h("div", { class: "pageview", tabindex: "0", role: "region",
+                            "aria-label": "The PDF's pages: scroll to move between them" });
 
-    function total() { let n = 0; drawn.forEach((d) => { n += d.boxes.length; }); return n; }
+    const boxes = (n) => (drawn.get(n) ? drawn.get(n).boxes.length : 0);
+    const plural = (n, word) => `${n} ${word}${n === 1 ? "" : word.endsWith("x") ? "es" : "s"}`;
 
     function summary() {
-      const n = total();
-      const pages = [...drawn.keys()].filter((k) => drawn.get(k).boxes.length).sort((a, b) => a - b);
-      count.textContent = n ? `${n} box${n === 1 ? "" : "es"} on page${pages.length === 1 ? "" : "s"} ${pages.join(", ")}` : "";
+      // How many boxes, and on which pages: each a button that scrolls to its page.
+      const pages = [...drawn.keys()].filter((k) => boxes(k)).sort((a, b) => a - b);
+      const n = pages.reduce((sum, k) => sum + boxes(k), 0);
+      count.replaceChildren();
+      if (n) {
+        count.append(`${plural(n, "box")} on page${pages.length === 1 ? "" : "s"} `);
+        pages.forEach((k, i) => {
+          if (i) count.append(", ");
+          count.append(h("button", { type: "button", class: "linkish", text: String(k),
+                                     "aria-label": `Go to page ${k}`, onclick: () => go(k) }));
+        });
+      }
       clear.hidden = !n;
     }
 
-    function paint() {
-      // The boxes on the page showing, each with a button that removes it.
-      stage.querySelectorAll(".area").forEach((el) => el.remove());
-      const mine = drawn.get(page);
+    function paint(n) {
+      // Page n's boxes, each with a button that removes it, and its label.
+      const slot = slots[n - 1];
+      if (!slot) return summary();
+      slot.frame.querySelectorAll(".area").forEach((el) => el.remove());
+      const mine = drawn.get(n);
       (mine ? mine.boxes : []).forEach((b, i) => {
         const el = h("div", { class: "area" },
           h("button", { type: "button", class: "area-remove", text: "✕",
-                        "aria-label": `Remove box ${i + 1} on page ${page}`, title: "Remove",
+                        "aria-label": `Remove box ${i + 1} on page ${n}`, title: "Remove",
                         onpointerdown: (e) => e.stopPropagation(),
-                        onclick: () => { mine.boxes.splice(i, 1); paint(); } }));
+                        onclick: () => { mine.boxes.splice(i, 1); paint(n); } }));
         place(el, b);
-        stage.append(el);
+        slot.frame.append(el);
       });
+      const k = boxes(n);
+      slot.label.textContent = k ? `Page ${n} · ${plural(k, "box")}` : `Page ${n}`;
       summary();
     }
 
@@ -742,85 +756,178 @@
                                 width: `${(u1 - u0) * 100}%`, height: `${(v1 - v0) * 100}%` });
     }
 
-    async function go(n) {
-      if (!file || n < 1 || (file.pages && n > file.pages)) return;
-      page = n;
-      const mine = ++showing;
-      prev.disabled = n <= 1;
-      next.disabled = !!file.pages && n >= file.pages;
-      where.textContent = file.pages ? `Page ${n} of ${file.pages}` : `Page ${n}`;
-      let view = views.get(n);
-      if (!view) {
-        pane.replaceChildren(h("p", { class: "muted pageview-note", text: "Showing the page…" }));
-        view = await api.page_view(file.path, n, password && password.get() || null)
-          .catch(() => ({ error: "Paperboy couldn't show this page" }));
-        if (mine !== showing) return;
-        if (view.error) { pane.replaceChildren(h("p", { class: "error pageview-note", text: view.error })); return; }
-        views.set(n, view);
-        if (!file.pages) { file.pages = view.pages; go(n); return; }
-      }
-      stage.replaceChildren(h("img", { src: view.image, alt: `Page ${n}`, draggable: "false" }));
-      pane.replaceChildren(stage);
-      paint();
+    function steady(change) {
+      // Make *change* to the pages' sizes without moving the page being looked at.
+      const anchor = slots[current - 1];
+      const before = anchor ? anchor.el.offsetTop - pane.scrollTop : 0;
+      change();
+      if (anchor) pane.scrollTop = anchor.el.offsetTop - before;
     }
 
-    function at(e) {
-      const r = stage.querySelector("img").getBoundingClientRect();
+    function go(n) {
+      const slot = slots[n - 1];
+      if (slot) pane.scrollTop = slot.el.offsetTop;
+      spot();
+    }
+
+    function spot() {
+      // The page under the line 40% down the view (pages are in order, so a search).
+      if (!slots.length) return;
+      const line = pane.scrollTop + pane.clientHeight * 0.4;
+      let lo = 0, hi = slots.length - 1;
+      while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1;
+        if (slots[mid].el.offsetTop <= line) lo = mid; else hi = mid - 1;
+      }
+      current = lo + 1;
+      where.textContent = `Page ${current} of ${slots.length}`;
+    }
+    let spotting = false;
+    pane.addEventListener("scroll", () => {
+      if (spotting) return;
+      spotting = true;
+      requestAnimationFrame(() => { spotting = false; spot(); });
+    });
+
+    function want(n) {
+      if (views.has(n) || queue.includes(n)) return;
+      queue.push(n);
+      if (!loading) next();
+    }
+
+    async function next() {
+      // Show the waiting page nearest the one being looked at.
+      if (!queue.length) { loading = false; return; }
+      loading = true;
+      queue.sort((a, b) => Math.abs(a - current) - Math.abs(b - current));
+      const n = queue.shift(), mine = gen;
+      const view = await api.page_view(file.path, n, password && password.get() || null)
+        .catch(() => ({ error: "Paperboy couldn't show this page" }));
+      if (mine !== gen) return;        // a new file or password started its own
+      views.set(n, view);
+      show(n, view);
+      next();
+    }
+
+    function show(n, view) {
+      const slot = slots[n - 1];
+      if (view.error) {
+        slot.frame.replaceChildren(h("p", { class: "error pageview-note", text: view.error }));
+        return;
+      }
+      steady(() => {
+        if (Math.abs(view.width / view.height - shape) > 0.001) {
+          shape = view.width / view.height;
+          slots.forEach((s, i) => { if (!views.has(i + 1)) s.frame.style.aspectRatio = String(shape); });
+        }
+        // Sized from the reply, not the picture, which takes a moment to decode.
+        slot.frame.style.aspectRatio = `${view.width} / ${view.height}`;
+        slot.frame.classList.remove("waiting");
+        slot.frame.replaceChildren(h("img", { src: view.image, alt: `Page ${n}`, draggable: "false" }));
+      });
+      paint(n);
+    }
+
+    function at(frame, e) {
+      const r = frame.querySelector("img").getBoundingClientRect();
       return [Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)),
               Math.min(1, Math.max(0, (e.clientY - r.top) / r.height))];
     }
 
-    stage.addEventListener("pointerdown", (e) => {
-      const view = views.get(page);
-      if (e.button !== 0 || !view || !stage.querySelector("img")) return;
-      e.preventDefault();
-      const onPage = page, onFile = file, start = at(e);
-      const el = h("div", { class: "area drawing" });
-      stage.append(el);
-      stage.setPointerCapture(e.pointerId);
-      const rect = (end) => [Math.min(start[0], end[0]), Math.min(start[1], end[1]),
-                             Math.max(start[0], end[0]), Math.max(start[1], end[1])];
-      let last = start;
-      const move = (ev) => { last = at(ev); place(el, rect(last)); };
-      const up = (ev) => {
-        stage.removeEventListener("pointermove", move);
-        stage.removeEventListener("pointerup", up);
-        stage.removeEventListener("pointercancel", up);
-        el.remove();
-        if (page !== onPage || file !== onFile) return;   // moved on while drawing
-        const b = rect(ev.type === "pointercancel" ? last : at(ev));
-        if (b[2] - b[0] < MIN_BOX || b[3] - b[1] < MIN_BOX) return;
-        if (!drawn.has(page)) drawn.set(page, { place: view.place, boxes: [] });
-        drawn.get(page).boxes.push(b);
-        paint();
-      };
-      place(el, rect(start));
-      stage.addEventListener("pointermove", move);
-      stage.addEventListener("pointerup", up);
-      stage.addEventListener("pointercancel", up);
-    });
+    function drawOn(n, frame) {
+      frame.addEventListener("pointerdown", (e) => {
+        const view = views.get(n);
+        if (e.button !== 0 || !view || view.error || !frame.querySelector("img")) return;
+        e.preventDefault();
+        const mine = gen, start = at(frame, e);
+        const el = h("div", { class: "area drawing" });
+        frame.append(el);
+        frame.setPointerCapture(e.pointerId);
+        const rect = (end) => [Math.min(start[0], end[0]), Math.min(start[1], end[1]),
+                               Math.max(start[0], end[0]), Math.max(start[1], end[1])];
+        let last = start;
+        const move = (ev) => { last = at(frame, ev); place(el, rect(last)); };
+        const up = (ev) => {
+          frame.removeEventListener("pointermove", move);
+          frame.removeEventListener("pointerup", up);
+          frame.removeEventListener("pointercancel", up);
+          el.remove();
+          if (mine !== gen) return;      // the file or password changed while drawing
+          // A box stays on the page it was started on, cut at its edge.
+          const b = rect(ev.type === "pointercancel" ? last : at(frame, ev));
+          if (b[2] - b[0] < MIN_BOX || b[3] - b[1] < MIN_BOX) return;
+          if (!drawn.has(n)) drawn.set(n, { place: view.place, boxes: [] });
+          drawn.get(n).boxes.push(b);
+          paint(n);
+        };
+        place(el, rect(start));
+        frame.addEventListener("pointermove", move);
+        frame.addEventListener("pointerup", up);
+        frame.addEventListener("pointercancel", up);
+      });
+    }
+
+    function lay(pages) {
+      // A place for every page, shown when it is scrolled near.
+      slots = [];
+      for (let n = 1; n <= pages; n++) {
+        const label = h("div", { class: "pagelabel", text: `Page ${n}` });
+        const frame = h("div", { class: "pageframe waiting" });
+        frame.style.aspectRatio = String(shape);
+        drawOn(n, frame);
+        const el = h("section", { class: "pageslot", "data-page": n }, label, frame);
+        slots.push({ el, frame, label });
+      }
+      pane.replaceChildren(...slots.map((s) => s.el));
+      watch = new IntersectionObserver((seen) => {
+        seen.forEach((s) => { if (s.isIntersecting) want(Number(s.target.dataset.page)); });
+      }, { root: pane, rootMargin: "100% 0px" });
+      slots.forEach((s) => watch.observe(s.el));
+      slots.forEach((_, i) => paint(i + 1));
+      views.forEach((view, n) => show(n, view));
+      go(Math.min(current, pages));
+    }
+
+    async function open() {
+      // Lay out the pages; a locked PDF's count comes with its first page.
+      const mine = ++gen;
+      if (watch) watch.disconnect();
+      queue = []; loading = false; views = new Map(); slots = [];
+      if (file.pages) return lay(file.pages);
+      pane.replaceChildren(h("p", { class: "muted pageview-note", text: "Showing the page…" }));
+      const view = await api.page_view(file.path, 1, password && password.get() || null)
+        .catch(() => ({ error: "Paperboy couldn't show this page" }));
+      if (mine !== gen) return;
+      if (view.error) { pane.replaceChildren(h("p", { class: "error pageview-note", text: view.error })); return; }
+      file.pages = view.pages;
+      shape = view.width / view.height;
+      views.set(1, view);
+      lay(file.pages);
+    }
 
     function load() {
       const f = linked.files()[0];
       drawn.clear();
-      views = new Map();
-      showing++;
+      current = 1;
+      shape = LETTER;
       file = f && f.kind === "pdf" ? { path: f.path, pages: f.pages } : null;
       if (!file) {
+        gen++;
+        if (watch) watch.disconnect();
         box.replaceChildren(h("p", { class: "muted", text: "Choose a PDF to see its pages here." }));
         return;
       }
-      pane.replaceChildren();
+      where.textContent = "";
+      summary();
       box.replaceChildren(h("p", { class: "help area-how",
-        text: "Drag a box over anything on a page: it's removed from the file, not just covered. " +
-              "Cover whole words: a box that cuts through letters turns its page into a picture, " +
-              "whose text can't be selected. Use Previous and Next to move between pages." }), bar, pane);
-      go(1);
+        text: "Scroll through the pages and drag a box over anything: it's removed from the file, " +
+              "not just covered. Cover whole words: a box that cuts through letters turns its page " +
+              "into a picture, whose text can't be selected." }), bar, pane);
+      open();
     }
     linked.changed(load);
     if (password) password.input.addEventListener("change", () => {
-      views = new Map();              // the boxes stay: the pages are the same
-      if (file) go(page);
+      if (file) open();               // the boxes stay: the pages are the same
     });
     load();
 
