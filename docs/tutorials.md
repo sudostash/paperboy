@@ -104,6 +104,9 @@ pip install "paperboy-mcp[app]"
 paperboy app
 ```
 
+Paperboy isn't on PyPI yet, so for now install it from a copy of this repository
+(`pip install -e ".[app]"`), as the README's [Install](../README.md#install) section shows.
+
 On a Mac you can also build **Paperboy.app** from a copy of this repository and
 open it from the Finder, the Dock or Spotlight, with no Terminal:
 

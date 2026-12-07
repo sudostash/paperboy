@@ -362,6 +362,9 @@ All notable changes to this project are documented here. The format follows
   `numpy>=1.26` (BSD-3-Clause), for `clean_scans`.
 
 ### Changed
+- The README and the tutorials say Paperboy isn't on PyPI yet, so `pip install
+  paperboy-mcp` and `uvx --from paperboy-mcp` don't work until it is published, and show
+  how to install it from the repository instead.
 - `convert_to_pdf` lays out `.md` and `.markdown` files as formatted documents (as
   `markdown_to_pdf` does) instead of as plain monospaced text. Its result doesn't list
   pictures left out or missing characters (`markdown_to_pdf` does), and a file nested
