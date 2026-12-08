@@ -100,16 +100,14 @@ button, input, select, textarea { font: inherit; color: inherit; }
 }
 /* a newer version: the icon at the top right, and its screen (update.py) */
 .update-icon {
-  position: fixed; top: 12px; right: 16px; z-index: 5;
-  width: 34px; height: 34px; border-radius: 50%; border: none; cursor: pointer;
-  display: grid; place-items: center;
-  background: var(--good); color: var(--accent-ink); box-shadow: var(--shadow);
+  position: fixed; top: 10px; right: 12px; z-index: 5;
+  width: 28px; height: 28px; border-radius: 6px; border: none; cursor: pointer;
+  display: grid; place-items: center; background: none; color: var(--good);
 }
 .update-icon[hidden] { display: none; }
-.update-icon:hover { filter: brightness(1.1); }
-.update-icon[aria-current="page"] { outline: 2px solid var(--good); outline-offset: 3px; }
+.update-icon:hover, .update-icon[aria-current="page"] { background: var(--good-soft); }
 .updatable .screen > :first-child > h1:first-child,
-.updatable .screen > h1:first-child { padding-right: 44px; }
+.updatable .screen > h1:first-child { padding-right: 32px; }
 .versions { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 0 0 22px; }
 .versions dt { color: var(--muted); }
 .versions dd { margin: 0; font-variant-numeric: tabular-nums; }
