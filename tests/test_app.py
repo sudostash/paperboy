@@ -7,6 +7,7 @@ import asyncio
 import base64
 import inspect
 import io
+import json
 import os
 import sys
 import types
@@ -490,7 +491,14 @@ def test_the_app_opens_a_window(monkeypatch):
     monkeypatch.setitem(sys.modules, "webview", types.SimpleNamespace(
         create_window=create_window, start=start))
     monkeypatch.setattr(W, "listen_for_drops", listened.append)
+    found = object()
+    monkeypatch.setattr("paperboy.app.update.Checkout.find", classmethod(lambda cls: found))
+    restarted = []
+    monkeypatch.setattr(W, "restart", restarted.append)
     assert W.main(debug=True) == 0
+    assert made["js_api"]._updater is found                 # this copy's checkout, if any
+    made["js_api"]._restart()
+    assert restarted == [made["window"]]
     assert made["title"] == "Paperboy" and isinstance(made["js_api"], A.Api)
     assert made["js_api"]._window is made["window"] and listened == [made["window"]]
     assert made["js_api"]._home == "file:///app"
@@ -548,7 +556,8 @@ def test_only_the_apps_page_is_answered(api, doc):
                  lambda: api.run("pdf_info", {"input_path": str(doc)}),
                  lambda: api.choose_files(), lambda: api.choose_save(),
                  lambda: api.choose_folder(), lambda: api.reveal(str(doc)),
-                 lambda: api.open(str(doc))):
+                 lambda: api.open(str(doc)), lambda: api.update_check(),
+                 lambda: api.update_apply("0" * 40)):
         assert call() == A.REFUSED
     api._attach(window, A.where(None))                     # the app's page: about:blank
     assert api.catalog() == A.REFUSED
@@ -561,6 +570,223 @@ def test_every_method_the_page_can_call_is_guarded():
     assert "page_view" in public
     for name in public:
         assert getattr(getattr(A.Api, name), "__wrapped__", None), f"{name} isn't guarded"
+
+
+# --------------------------------------------------------------------------- #
+# Updates
+# --------------------------------------------------------------------------- #
+
+
+class Updater:
+    """Stands in for update.Checkout: *found* is what check gives (or raises)."""
+
+    def __init__(self, found=None, fails=None):
+        self.found, self.fails, self.applied = found, fails, []
+
+    def check(self):
+        if isinstance(self.found, Exception):
+            raise self.found
+        return self.found
+
+    def apply(self, target):
+        if self.fails:
+            raise self.fails
+        self.applied.append(target)
+        return {"from": "a", "to": target}
+
+
+OFFER = {"state": "available", "target": "f" * 40, "count": 1, "changes": ["New"]}
+
+
+def test_a_copy_that_cant_update_offers_nothing(api):
+    assert api.update_check()["state"] == "unavailable"
+    assert "doesn't update itself" in api.update_apply("f" * 40)["error"]
+
+
+def test_update_check_passes_on_the_offer(settings):
+    assert A.Api(settings, updater=Updater(OFFER)).update_check() == OFFER
+
+
+def test_a_failed_check_offers_nothing(settings, caplog):
+    from paperboy.app.update import UpdateError
+    api = A.Api(settings, updater=Updater(UpdateError("Paperboy couldn't reach GitHub")))
+    assert api.update_check() == {"state": "unavailable",
+                                  "reason": "Paperboy couldn't reach GitHub"}
+    api = A.Api(settings, updater=Updater(RuntimeError("boom")))
+    assert api.update_check() == {"state": "unavailable",
+                                  "reason": "Paperboy couldn't look for updates"}
+    assert "boom" in caplog.text                                  # logged, not shown
+
+
+def offered(settings, **kwargs) -> A.Api:
+    """An Api whose page has been offered OFFER."""
+    api = A.Api(settings, updater=Updater(OFFER, **kwargs))
+    api.update_check()
+    return api
+
+
+@pytest.mark.parametrize("target", ["e" * 40, None, ""])
+def test_only_the_update_offered_is_applied(settings, target):
+    api = A.Api(settings, updater=Updater(OFFER))
+    assert "isn't the update Paperboy offered" in api.update_apply("f" * 40)["error"]
+    api.update_check()
+    assert "isn't the update Paperboy offered" in api.update_apply(target)["error"]
+    assert api._updater.applied == []
+    api._updater.found = {"state": "current"}                     # looked again: nothing
+    api.update_check()
+    assert "isn't the update" in api.update_apply("f" * 40)["error"]
+
+
+def test_updating_restarts_the_window(settings, monkeypatch):
+    timers = []
+
+    class Timer:
+        def __init__(self, delay, fn):
+            timers.append((delay, fn))
+
+        def start(self):
+            pass
+    monkeypatch.setattr(A.threading, "Timer", Timer)
+    api, restarted = offered(settings), []
+    api._restart = lambda: restarted.append(True)
+    assert api.update_apply("f" * 40) == {"updated": True, "restarting": True}
+    assert api._updater.applied == ["f" * 40]
+    (delay, fn), = timers                                          # after the reply
+    fn()
+    assert restarted == [True] and delay > 0
+
+
+def test_nothing_reads_files_once_updated(settings, doc):
+    """Once updated, the old process loads none of the new code: no tool runs, no file
+    is read, and the update isn't applied twice."""
+    api = offered(settings)
+    assert api.update_apply("f" * 40) == {"updated": True, "restarting": False}
+    assert api.run("pdf_info", {"input_path": str(doc)})["error"] == A.UPDATED
+    assert api.file_info(str(doc))["error"] == A.UPDATED
+    assert api.thumbnail(str(doc)) is None
+    assert api.page_view(str(doc), 1)["error"] == A.UPDATED
+    assert api.form_fields(str(doc))["error"] == A.UPDATED
+    assert api.update_apply("f" * 40)["error"] == A.UPDATED
+
+
+def test_no_update_while_a_tool_runs(settings, doc, monkeypatch):
+    """A tool running on another thread holds the update off until it's done."""
+    import threading
+    api = offered(settings)
+    inside, release = threading.Event(), threading.Event()
+
+    def call(tool, args):
+        inside.set()
+        release.wait(10)
+        return {"result": {}}
+    monkeypatch.setattr(api, "_call", call)
+    worker = threading.Thread(target=api.run, args=("pdf_info", {"input_path": str(doc)}))
+    worker.start()
+    assert inside.wait(10)
+    assert "Wait for the tool" in api.update_apply("f" * 40)["error"]
+    release.set()
+    worker.join(10)
+    assert api._running == 0                                       # counted down again
+    assert api.update_apply("f" * 40)["updated"]
+
+
+def test_two_updates_at_once_apply_one(settings):
+    import threading
+    started, release = threading.Event(), threading.Event()
+
+    class Slow(Updater):
+        def apply(self, target):
+            started.set()
+            release.wait(10)
+            return super().apply(target)
+    api = A.Api(settings, updater=Slow(OFFER))
+    api.update_check()
+    replies = []
+    first = threading.Thread(target=lambda: replies.append(api.update_apply("f" * 40)))
+    first.start()
+    assert started.wait(10)
+    assert api.update_apply("f" * 40)["error"] == A.UPDATED
+    release.set()
+    first.join(10)
+    assert replies == [{"updated": True, "restarting": False}]
+    assert api._updater.applied == ["f" * 40]
+
+
+def test_a_failed_update_says_why_and_tools_run_again(settings, doc, caplog):
+    from paperboy.app.update import UpdateError
+    api = offered(settings, fails=UpdateError("Paperboy couldn't apply it"))
+    assert api.update_apply("f" * 40) == {"error": "Paperboy couldn't apply it"}
+    assert api.run("pdf_info", {"input_path": str(doc)})["result"]["pages"] == 5
+    api = offered(settings, fails=RuntimeError("boom"))
+    assert api.update_apply("f" * 40) == {"error": "Paperboy couldn't update; it is as it was"}
+    assert "boom" in caplog.text
+    assert api.run("pdf_info", {"input_path": str(doc)})["result"]["pages"] == 5
+
+
+class Closing:
+    """A window: records what it was asked to run and whether it closed."""
+
+    def __init__(self):
+        self.ran, self.destroyed = [], False
+
+    def evaluate_js(self, js):
+        self.ran.append(js)
+
+    def destroy(self):
+        self.destroyed = True
+
+
+class Child:
+    """A started process that is still running (*code* None) or quit with *code*."""
+
+    def __init__(self, code=None):
+        self.code = code
+
+    def wait(self, timeout):
+        if self.code is None:
+            raise W.subprocess.TimeoutExpired("paperboy", timeout)
+        return self.code
+
+
+@pytest.mark.parametrize("orig", [["/venv/bin/python", "/venv/bin/paperboy", "app"],
+                                  ["python3", "-I", "-m", "paperboy", "app", "--debug"]])
+def test_restart_opens_the_app_again_and_closes_this_window(monkeypatch, orig):
+    started = []
+    monkeypatch.setattr(W.subprocess, "Popen",
+                        lambda argv, **kw: started.append((argv, kw)) or Child())
+    monkeypatch.setattr(sys, "orig_argv", orig)
+    window = Closing()
+    W.restart(window)
+    (argv, kw), = started
+    assert argv == [sys.executable, *orig[1:]]                     # as it was started
+    assert kw["start_new_session"] and kw["stdin"] is W.subprocess.DEVNULL
+    assert window.destroyed and not window.ran
+
+
+def test_a_new_version_that_quits_at_once_leaves_this_window(monkeypatch):
+    logs = []
+
+    def popen(argv, **kw):
+        kw["stderr"].write("SyntaxError: oops\n")
+        logs.append(kw["stderr"].name)
+        return Child(code=1)
+    monkeypatch.setattr(W.subprocess, "Popen", popen)
+    window = Closing()
+    W.restart(window)
+    assert not window.destroyed
+    assert "reopenByHand" in window.ran[0]
+    log = Path(json.loads(window.ran[0].split("reopenByHand(")[1].rstrip(")")))
+    assert log.read_text() == "SyntaxError: oops\n"
+    log.unlink()
+
+
+def test_restart_that_cant_open_the_app_says_so(monkeypatch):
+    def fail(argv, **kw):
+        raise OSError("no")
+    monkeypatch.setattr(W.subprocess, "Popen", fail)
+    window = Closing()
+    W.restart(window)
+    assert "reopenByHand(null)" in window.ran[0] and not window.destroyed
 
 
 # --------------------------------------------------------------------------- #

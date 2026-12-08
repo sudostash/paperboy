@@ -7,6 +7,22 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- The app offers updates, when it runs from a git checkout of Paperboy (as the README's
+  Desktop shortcut does): each time it opens it fetches `main` from GitHub, and if that
+  has moved on, a green download icon shows at the top right of the window. It opens an
+  update screen with this version, the new one (version number, commit and date) and
+  the titles of the newest changes; the home screen is left as it is. **Update now** fast-forwards the checkout to the commit
+  that was offered (and only that one), reinstalls Paperboy with the extras in use if
+  `pyproject.toml` changed, and reopens the app on the new code, keeping this window if
+  the new one doesn't start; choosing a tool instead leaves the update for later. Only a
+  checkout on `main` with no changes to its tracked files is updated, only forward, and
+  not when the update would add a file where one already is (git would overwrite an
+  ignored one); any failure puts the code back. No update starts while a tool is
+  running, and nothing reads a file once it has. git runs with fixed arguments, no
+  shell or terminal, time limits, no prompts and no hooks, and git variables that point
+  elsewhere are dropped. `PAPERBOY_UPDATE_CHECK=0` turns the check off. The Paperboy.app
+  bundle and installs from a package don't update this way. New `paperboy.app.update`;
+  the app video shows the note.
 - Redact by drawing, in the app: the Redact screen shows the PDF's pages, and boxes
   dragged over anything on them (a name, a signature, a photo) are removed from the
   file as `redact_pdf` removes areas. The pages are shown one under another, to scroll

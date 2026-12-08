@@ -17,7 +17,9 @@ from __future__ import annotations
 import json
 import logging
 import os
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 from .api import Api, where
@@ -92,6 +94,32 @@ def tool_path(path: str) -> str:
     return os.pathsep.join(parts + extra)
 
 
+RESTART_GRACE = 4      # seconds the new window has to stay open before this one closes
+
+
+def restart(window) -> None:
+    """Open the app again, as it was started, and close this window once the new one
+    is running: after an update, the new process runs the new code. If it can't start,
+    or quits at once, this window stays and says so; what it printed is kept in a log."""
+    try:
+        fd, log = tempfile.mkstemp(prefix="paperboy-restart-", suffix=".log")
+        with os.fdopen(fd, "w") as out:
+            child = subprocess.Popen([sys.executable, *sys.orig_argv[1:]],
+                                     start_new_session=True, stdin=subprocess.DEVNULL,
+                                     stdout=out, stderr=out, close_fds=True)
+    except OSError:
+        logger.exception("Reopening the app after the update failed")
+        window.evaluate_js("window.paperboy && window.paperboy.reopenByHand(null)")
+        return
+    try:
+        code = child.wait(timeout=RESTART_GRACE)
+    except subprocess.TimeoutExpired:
+        window.destroy()                  # the new one is up
+        return
+    logger.error("The updated app quit as it started (exit %s); see %s", code, log)
+    window.evaluate_js(f"window.paperboy && window.paperboy.reopenByHand({json.dumps(log)})")
+
+
 def main(debug: bool = False) -> int:
     try:
         import webview
@@ -100,11 +128,13 @@ def main(debug: bool = False) -> int:
               '    pip install "paperboy-mcp[app]"\n')
         return 1
     os.environ["PATH"] = tool_path(os.environ.get("PATH", ""))   # before the tools look
-    api = Api()
+    from .update import Checkout
+    api = Api(updater=Checkout.find())
     window = webview.create_window(TITLE, html=page(), js_api=api, width=SIZE[0],
                                    height=SIZE[1], min_size=MIN_SIZE,
                                    text_select=True)
     api._attach(window)
+    api._restart = lambda: restart(window)
     window.events.loaded += lambda: loaded(window, api)
     webview.start(debug=debug, private_mode=True)
     return 0

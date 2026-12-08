@@ -269,6 +269,24 @@ Some things to know:
   Python environment, make the icon again. `uvx` doesn't keep a fixed path, so use
   `pip install "paperboy-mcp[app]"` or `uv tool install "paperboy-mcp[app]"` instead.
 - **To remove it,** drag the icon to the Trash.
+- **Updates:** if Paperboy runs from a copy of this repository (a `git clone`
+  installed with `pip install -e`, as in [Install](#install)), as this icon usually
+  does, the app looks on GitHub for a newer version each time it opens (a `git fetch`
+  of `main`). When there is one, a green download icon shows at the top right; it opens
+  a screen with this version, the new one (its number, code and date) and what changed.
+  **Update now** brings the copy up to date, installs any new dependencies and reopens
+  the app; choosing a tool instead leaves it for later, and the icon stays. Nothing
+  changes until you click.
+  - It only updates a copy that's on `main` with no edits to its files, only forward,
+    and not if the update would add a file where you already have one (it names the
+    file instead). Files of your own in the folder are left alone.
+  - If an update fails, the code is put back as it was. Libraries pip had already
+    installed for it by then stay installed.
+  - To turn the check off, start the app with `PAPERBOY_UPDATE_CHECK=0` set. To update
+    by hand instead, run `git pull` in the copy (and `pip install -e ".[app]"` if
+    `pyproject.toml` changed).
+  - The Paperboy.app built by `packaging/macos/build.sh` (above), and installs from a
+    package, don't update this way.
 - **To read more,** run `man osacompile`, or see Apple's
   [technical note on `do shell script`](https://developer.apple.com/library/archive/technotes/tn2065/_index.html)
   (TN2065).
@@ -405,6 +423,7 @@ All configuration is environment variables. Sensible defaults; nothing is requir
 | `PAPERBOY_TESSERACT` | *(auto)* | Path to the `tesseract` binary, used by `ocr_pdf`. |
 | `PAPERBOY_VERAPDF` | *(auto)* | Path to the `verapdf` launcher, used by `convert_to_pdfa`. |
 | `PAPERBOY_LOG_LEVEL` | `INFO` | Logging verbosity (logs go to stderr). |
+| `PAPERBOY_UPDATE_CHECK` | `1` | `0` stops the app looking on GitHub for updates when it runs from a git checkout (see [Open the app from the Desktop](#open-the-app-from-the-desktop-macos)). |
 
 ## Security
 
@@ -417,6 +436,12 @@ All configuration is environment variables. Sensible defaults; nothing is requir
   pywebview's bridge, not a local web server another program could reach. It runs only
   the tools on its screens, checks every call by the tool's own signature, and opens
   (with your system's default app) only the files it wrote itself.
+- **Updates ask first.** Run from a git checkout, the app offers what's new on `main`
+  on GitHub and changes nothing until you click **Update now**; then it only
+  fast-forwards a clean checkout on `main` to the commit it showed you, refusing one
+  that would overwrite a file of yours. git and pip run with fixed arguments, no shell,
+  no terminal, time limits and no password prompts; the checkout's git hooks don't run.
+  Whoever can push to `main` decides what an update installs, so protect that branch.
 - **Protected stays protected.** Rotating, reordering, splitting, merging, optimizing,
   repairing, flattening, or editing the metadata of a password-protected PDF produces a
   protected output: AES-256, the same user password, and the same permissions. Only
