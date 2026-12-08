@@ -76,6 +76,7 @@ def _problem(exc: ValidationError) -> str:
 
 
 REFUSED = {"error": "Paperboy only answers its own page"}
+UPDATED = "Paperboy has been updated: it reopens in a moment, or close it and open it again"
 
 
 def _own_page(fn):
@@ -95,13 +96,18 @@ class Api:
     """The methods the page calls. Each returns plain data; each failure the user can do
     something about comes back as {"error": message}, never as an exception."""
 
-    def __init__(self, settings: Settings | None = None) -> None:
+    def __init__(self, settings: Settings | None = None, updater=None) -> None:
         # The tools use the server's settings; the previews and file details the same.
         self._settings = settings or _server().SETTINGS
         self._window = None
         self._home: str | None = None     # where the app's page is shown (see where)
         self._made: set[Path] = set()     # what tools wrote: these may be opened
         self._lock = threading.Lock()
+        self._updater = updater           # an update.Checkout, if this copy can update
+        self._restart = None              # set by the window: reopen it on the new code
+        self._running = 0                 # tools running now
+        self._updating = False            # from "Update now" until the window closes
+        self._offered: str | None = None  # the commit update_check last offered
 
     # --- set up by the window -------------------------------------------------------
 
@@ -125,6 +131,8 @@ class Api:
     def file_info(self, path: str) -> dict:
         """A chosen file's name, size and kind; for a PDF, its pages and whether it needs a
         password to open."""
+        if self._updating:
+            return {"error": UPDATED}
         try:
             p = self._input(path)
             info = {"path": str(p), "name": p.name, "size": p.stat().st_size,
@@ -145,6 +153,8 @@ class Api:
     def thumbnail(self, path: str, password: str | None = None) -> str | None:
         """A small picture of a PDF's first page, or of an image, as a data: URL (None if
         it can't be made: a password is needed, or the file is damaged)."""
+        if self._updating:
+            return None
         try:
             p = self._input(path)
             if _kind(p) == "pdf":
@@ -164,6 +174,8 @@ class Api:
         """A page as the page view shows it, for drawing areas on: its picture (a data:
         URL), its number, the page count, and "place", which takes a point of the
         picture to the page's own coordinates (see placement)."""
+        if self._updating:
+            return {"error": UPDATED}
         try:
             from ..engine.render import page_picture
             info, png = page_picture(self._input(path), self._settings, page, PAGE_PX,
@@ -181,6 +193,8 @@ class Api:
     @_own_page
     def form_fields(self, path: str, password: str | None = None) -> dict:
         """The fields of a PDF form, for Fill in a form."""
+        if self._updating:
+            return {"error": UPDATED}
         return self._call("list_form_fields", {"input_path": path,
                                                "password": password or None})
 
@@ -194,7 +208,15 @@ class Api:
             return {"error": "Unknown tool"}
         if not isinstance(args, dict):
             return {"error": "Check the form"}
-        reply = self._call(tool, args)
+        with self._lock:
+            if self._updating:
+                return {"error": UPDATED}
+            self._running += 1
+        try:
+            reply = self._call(tool, args)
+        finally:
+            with self._lock:
+                self._running -= 1
         if "result" in reply:
             self._remember(reply["result"])
         return reply
@@ -222,6 +244,60 @@ class Api:
                 value = result.get(key)
                 if isinstance(value, str) and value:
                     self._made.add(Path(value).resolve())
+
+    # --- updating -----------------------------------------------------------------------
+
+    @_own_page
+    def update_check(self) -> dict:
+        """Whether a newer Paperboy is on GitHub (see update.Checkout.check):
+        {"state": "available", ...}, {"state": "current"} or {"state": "unavailable"},
+        with why, for a copy that can't update or a check that failed."""
+        if self._updater is None:
+            return {"state": "unavailable", "reason": "This copy of Paperboy doesn't "
+                                                      "update itself"}
+        from .update import UpdateError
+        try:
+            found = self._updater.check()
+        except UpdateError as exc:
+            return {"state": "unavailable", "reason": str(exc)}
+        except Exception:
+            logger.exception("Looking for an update failed")
+            return {"state": "unavailable", "reason": "Paperboy couldn't look for updates"}
+        self._offered = found.get("target") if found.get("state") == "available" else None
+        return found
+
+    @_own_page
+    def update_apply(self, target: str) -> dict:
+        """Update to *target*, the commit update_check offered, then restart the window
+        on the new code: {"updated": true} or {"error": message}. Refused while a tool
+        is running, and no tool starts while it updates."""
+        if self._updater is None:
+            return {"error": "This copy of Paperboy doesn't update itself"}
+        if target is None or target != self._offered:
+            return {"error": "That isn't the update Paperboy offered; open it again to "
+                             "look for updates"}
+        with self._lock:
+            if self._updating:
+                return {"error": UPDATED}
+            if self._running:
+                return {"error": "Wait for the tool that's running to finish, then update"}
+            self._updating = True
+        from .update import UpdateError
+        try:
+            self._updater.apply(target)
+        except UpdateError as exc:
+            with self._lock:
+                self._updating = False
+            return {"error": str(exc)}
+        except Exception:
+            logger.exception("Updating failed")
+            with self._lock:
+                self._updating = False
+            return {"error": "Paperboy couldn't update; it is as it was"}
+        if self._restart is not None:
+            # After this reply reaches the page, which then says it's restarting.
+            threading.Timer(1.0, self._restart).start()
+        return {"updated": True, "restarting": self._restart is not None}
 
     # --- the computer ---------------------------------------------------------------------
 

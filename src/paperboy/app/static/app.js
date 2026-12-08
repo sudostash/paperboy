@@ -1237,6 +1237,61 @@
     });
   }
 
+  // --- updates --------------------------------------------------------------------------
+
+  // When Paperboy runs from its git checkout, a newer version on GitHub is offered at the
+  // top of the window; nothing changes until "Update now" is clicked (see update.py).
+  async function offerUpdate() {
+    let found;
+    try { found = await api.update_check(); } catch (e) { return; }
+    if (!found || found.state !== "available") return;
+    const titleId = id("update");
+    const more = found.count - found.changes.length;
+    const status = h("p", { class: "update-status", role: "status" });
+    const now = h("button", { type: "button", class: "btn primary small", text: "Update now" });
+    const later = h("button", { type: "button", class: "btn small", text: "Later" });
+    const bar = h("section", { class: "update", "aria-labelledby": titleId },
+      h("div", { class: "update-text" },
+        h("strong", { id: titleId, text: "A new version of Paperboy is ready" }),
+        h("span", { class: "muted",
+                    text: ` ${found.count} change${found.count === 1 ? "" : "s"} since this one.` }),
+        h("details", null, h("summary", { text: "What's new" }),
+          h("ul", null, found.changes.map((c) => h("li", { text: c })),
+            more > 0 ? h("li", { class: "muted", text: `and ${more} more` }) : null))),
+      h("div", { class: "update-actions" }, now, later), status);
+    later.addEventListener("click", () => bar.remove());     // asked again next time
+    now.addEventListener("click", async () => {
+      now.disabled = later.disabled = true;
+      now.textContent = "Updating…";
+      status.className = "update-status";
+      status.textContent = "Updating Paperboy. This can take a minute.";
+      const reply = await api.update_apply(found.target)
+        .catch(() => ({ error: "The update didn't finish; Paperboy is as it was" }));
+      if (reply.error) {
+        status.className = "update-status error";
+        status.textContent = reply.error;
+        now.disabled = later.disabled = false;
+        now.textContent = "Try again";
+        return;
+      }
+      now.textContent = "Updated";
+      status.textContent = reply.restarting ? "Updated. Paperboy is restarting…"
+        : "Updated. Close Paperboy and open it again to use the new version.";
+    });
+    document.getElementById("main").prepend(bar);
+  }
+
+  // The window couldn't open the updated app itself (window.py's restart); *log* holds
+  // what the new version printed if it quit as it started.
+  function reopenByHand(log) {
+    const status = document.querySelector(".update .update-status");
+    if (!status) return;
+    status.className = "update-status" + (log ? " error" : "");
+    status.textContent = log
+      ? `Updated, but the new version didn't open. Close Paperboy and open it again; if it still won't open, what it said is in ${log}.`
+      : "Updated. Close Paperboy and open it again to use the new version.";
+  }
+
   // --- start ----------------------------------------------------------------------------
 
   async function start() {
@@ -1258,9 +1313,10 @@
     });
     watchDrags();
     welcome();
+    offerUpdate();
   }
 
-  window.paperboy = { dropped, show, welcome };
+  window.paperboy = { dropped, show, welcome, reopenByHand };
   if (window.pywebview && window.pywebview.api && window.pywebview.api.catalog) start();
   else window.addEventListener("pywebviewready", start, { once: true });
 })();

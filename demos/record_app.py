@@ -44,11 +44,24 @@ POINTER = """
 """
 
 
+class Offer:
+    """A newer version on GitHub, as update.Checkout would offer it (never applied)."""
+
+    def check(self) -> dict:
+        return {"state": "available", "target": "0" * 40, "count": 3, "changes": [
+            "Scroll through the pages to redact", "Redact by drawing boxes on the pages",
+            "Say how to install Paperboy before it's on PyPI"]}
+
+    def apply(self, target: str) -> dict:
+        raise AssertionError("the demo doesn't update")
+
+
 class Picker(Api):
-    """The app's Api, with the file dialogs answering with the demo's files."""
+    """The app's Api, with the file dialogs answering with the demo's files, and an
+    update on offer."""
 
     def __init__(self, picks: list):
-        super().__init__()
+        super().__init__(updater=Offer())
         self.picks = picks
 
     def choose_files(self, accept="", multiple=False):
@@ -150,6 +163,12 @@ def play(page, folder: Path, pause: float) -> None:
     film = Film(page, pause)
     page.evaluate(POINTER)
     film.wait(2)
+
+    # A newer Paperboy on GitHub, offered at the top of the window: later, for now.
+    page.wait_for_selector(".update")
+    film.click(".update summary")
+    film.wait(1.5)
+    film.click(".update button:has-text('Later')")
 
     # Three receipts and a photo, into one PDF.
     film.click("#menu button[data-tool=images_to_pdf]")

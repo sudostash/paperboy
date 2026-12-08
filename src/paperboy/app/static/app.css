@@ -98,6 +98,21 @@ button, input, select, textarea { font: inherit; color: inherit; }
   background: var(--warn-soft); border-radius: 8px; padding: 8px 12px; margin: -6px 0 18px;
   font-size: 13px;
 }
+/* a newer version, offered at the top of the window (update.py) */
+.update {
+  display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px 16px;
+  box-sizing: border-box; width: calc(100% - 64px); max-width: 696px;   /* the screen's */
+  margin: 16px auto 0; padding: 12px 16px; border-radius: var(--radius);
+  border: 1px solid var(--line); background: var(--panel); box-shadow: var(--shadow);
+}
+.update-text { flex: 1 1 320px; }
+.update-text details { margin-top: 4px; font-size: 13px; }
+.update-text summary { cursor: pointer; color: var(--accent); }
+.update-text ul { margin: 6px 0 0; padding-left: 18px; }
+.update-actions { display: flex; gap: 8px; }
+.update-status { flex-basis: 100%; margin: 0; font-size: 13px; }
+.update-status:empty { display: none; }
+.update-status.error { color: var(--bad); }
 .welcome { padding-top: 40px; }
 .welcome p { color: var(--muted); max-width: 520px; }
 .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));

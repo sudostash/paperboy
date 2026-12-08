@@ -136,6 +136,11 @@ scroll through them, dragging a box over a name, a signature or a photo on any p
 view keeps count of which page you're on and which pages have boxes. Click **Redact**, and what's under the boxes is removed from the
 new file, not just covered.
 
+When you run Paperboy from a copy of this repository, the app looks for a newer
+version on GitHub each time it opens. If there is one, a note at the top says so, with
+what's new: click **Update now** to get it (the app reopens on the new version), or
+**Later**. It never updates without asking, and leaves a copy you've edited alone.
+
 Good to know: the app saves new files and never changes your originals; a file that
 already exists is only replaced if you tick **Replace files that already exist**. The
 tools behave exactly as they do when your AI uses them. Translating, and the other tools

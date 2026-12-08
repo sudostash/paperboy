@@ -1006,3 +1006,143 @@ def test_a_box_being_drawn_when_the_file_changes_is_dropped(app, tmp_path):
     assert app.inner_text(".area-count") == ""                 # filed nowhere
     picture(app, 1)
     assert app.locator(".pageview .area").count() == 0
+
+
+# --------------------------------------------------------------------------- #
+# Updates
+# --------------------------------------------------------------------------- #
+
+
+class Updater:
+    """Stands in for update.Checkout: offers *found*; apply fails with *fails* once."""
+
+    def __init__(self, found, fails=None):
+        self.found, self.fails, self.applied = found, fails, []
+
+    def check(self):
+        return self.found
+
+    def apply(self, target):
+        if self.fails:
+            fails, self.fails = self.fails, None
+            raise fails
+        self.applied.append(target)
+        return {"from": "a", "to": target}
+
+
+OFFER = {"state": "available", "target": "f" * 40, "count": 3,
+         "changes": ["Scroll through the pages to redact", "<b>Bold</b> & plain"]}
+
+
+@pytest.fixture
+def updating(browser, settings, monkeypatch):
+    """Open the app with an updater standing in: updating(found, ...) gives the page."""
+    from paperboy.app import api as A
+    monkeypatch.setattr(A, "_launch", lambda argv: True)
+    pages = []
+
+    def open_with(found, fails=None, restart=True):
+        api = StandIn(settings)
+        api._updater = Updater(found, fails)
+        api._restart = (lambda: None) if restart else None
+        page = browser.new_page(viewport={"width": 1180, "height": 800})
+        pages.append(page)
+        app_harness.load(page, api)
+        page.api = api
+        return page
+    yield open_with
+    for page in pages:
+        page.close()
+
+
+def test_no_update_is_offered_by_a_copy_that_cant_update(app):
+    app.wait_for_timeout(300)
+    assert app.locator(".update").count() == 0
+
+
+@pytest.mark.parametrize("found", [{"state": "current"},
+                                   {"state": "unavailable", "reason": "on a branch"}])
+def test_no_update_is_offered_when_there_is_none(updating, found):
+    page = updating(found)
+    page.wait_for_timeout(300)
+    assert page.locator(".update").count() == 0
+
+
+def test_an_update_is_offered_with_what_changed(updating):
+    page = updating(OFFER)
+    page.wait_for_selector(".update")
+    assert "A new version of Paperboy is ready" in page.inner_text(".update")
+    assert "3 changes since this one" in page.inner_text(".update")
+    page.click(".update summary")
+    items = page.locator(".update li").all_inner_texts()
+    assert items == ["Scroll through the pages to redact", "<b>Bold</b> & plain",
+                     "and 1 more"]                               # titles shown as text
+    assert page.locator(".update b").count() == 0
+    region = page.locator(".update")
+    assert page.inner_text(f"#{region.get_attribute('aria-labelledby')}").startswith("A new")
+    page.click(".update button:has-text('Later')")
+    assert page.locator(".update").count() == 0
+    assert page.api._updater.applied == []                       # nothing changed
+
+
+def test_update_now_updates_and_restarts(updating):
+    page = updating(OFFER)
+    page.click(".update button:has-text('Update now')")
+    page.wait_for_function(
+        "document.querySelector('.update-status').textContent.includes('restarting')")
+    assert page.api._updater.applied == ["f" * 40]
+    assert page.locator(".update button:has-text('Updated')").is_disabled()
+    assert page.locator(".update button:has-text('Later')").is_disabled()
+
+
+def test_an_update_without_a_restart_asks_to_reopen(updating):
+    page = updating(OFFER, restart=False)
+    page.click(".update button:has-text('Update now')")
+    page.wait_for_function(
+        "document.querySelector('.update-status').textContent.includes('open it again')")
+
+
+def test_reopen_by_hand_when_the_restart_fails(updating):
+    page = updating(OFFER)
+    page.click(".update button:has-text('Update now')")
+    page.wait_for_function(
+        "document.querySelector('.update-status').textContent.includes('restarting')")
+    page.evaluate("window.paperboy.reopenByHand(null)")            # couldn't start it
+    assert "Close Paperboy and open it again" in page.inner_text(".update-status")
+    page.evaluate("window.paperboy.reopenByHand('/tmp/paperboy-restart-x.log')")   # it quit
+    status = page.locator(".update-status")
+    assert "didn't open" in status.inner_text() and "/tmp/paperboy-restart-x.log" in \
+        status.inner_text() and "error" in status.get_attribute("class")
+
+
+def test_a_check_that_throws_offers_nothing(browser, settings, monkeypatch):
+    from paperboy.app import api as A
+    monkeypatch.setattr(A, "_launch", lambda argv: True)
+
+    class Broken(StandIn):
+        def update_check(self):
+            raise RuntimeError("bridge failed")
+    page = browser.new_page(viewport={"width": 1180, "height": 800})
+    try:
+        app_harness.load(page, Broken(settings))
+        page.wait_for_timeout(300)
+        assert page.locator(".update").count() == 0
+        assert page.locator("#menu button").count() > 10               # the app still works
+    finally:
+        page.close()
+
+
+def test_a_failed_update_says_why_and_can_be_tried_again(updating):
+    from paperboy.app.update import UpdateError
+    page = updating(OFFER, fails=UpdateError("Paperboy couldn't apply the update; nothing "
+                                             "was changed"))
+    page.click(".update button:has-text('Update now')")
+    page.wait_for_selector(".update-status.error")
+    assert "nothing was changed" in page.inner_text(".update-status")
+    again = page.locator(".update button:has-text('Try again')")
+    assert again.is_enabled()
+    assert page.locator(".update button:has-text('Later')").is_enabled()
+    again.click()
+    page.wait_for_function(
+        "document.querySelector('.update-status').textContent.includes('restarting')")
+    assert page.api._updater.applied == ["f" * 40]
