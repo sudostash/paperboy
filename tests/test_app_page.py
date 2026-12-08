@@ -1030,7 +1030,8 @@ class Updater:
         return {"from": "a", "to": target}
 
 
-OFFER = {"state": "available", "target": "f" * 40, "count": 3,
+OFFER = {"state": "available", "target": "f" * 40, "head": "a" * 40, "count": 3,
+         "version": "0.2.0", "date": "2026-12-08",
          "changes": ["Scroll through the pages to redact", "<b>Bold</b> & plain"]}
 
 
@@ -1055,9 +1056,19 @@ def updating(browser, settings, monkeypatch):
         page.close()
 
 
+def offered(page):
+    """Open the update screen from the icon."""
+    page.click("#update-icon:not([hidden])")
+    page.wait_for_selector(".update-screen")
+
+
+def status(page):
+    return page.locator(".update-status")
+
+
 def test_no_update_is_offered_by_a_copy_that_cant_update(app):
     app.wait_for_timeout(300)
-    assert app.locator(".update").count() == 0
+    assert app.locator("#update-icon").is_hidden()
 
 
 @pytest.mark.parametrize("found", [{"state": "current"},
@@ -1065,54 +1076,104 @@ def test_no_update_is_offered_by_a_copy_that_cant_update(app):
 def test_no_update_is_offered_when_there_is_none(updating, found):
     page = updating(found)
     page.wait_for_timeout(300)
-    assert page.locator(".update").count() == 0
+    assert page.locator("#update-icon").is_hidden()
 
 
-def test_an_update_is_offered_with_what_changed(updating):
+def test_an_update_shows_an_icon_and_leaves_the_home_screen_alone(updating):
     page = updating(OFFER)
-    page.wait_for_selector(".update")
-    assert "A new version of Paperboy is ready" in page.inner_text(".update")
-    assert "3 changes since this one" in page.inner_text(".update")
-    page.click(".update summary")
-    items = page.locator(".update li").all_inner_texts()
-    assert items == ["Scroll through the pages to redact", "<b>Bold</b> & plain",
-                     "and 1 more"]                               # titles shown as text
-    assert page.locator(".update b").count() == 0
-    region = page.locator(".update")
-    assert page.inner_text(f"#{region.get_attribute('aria-labelledby')}").startswith("A new")
-    page.click(".update button:has-text('Later')")
-    assert page.locator(".update").count() == 0
-    assert page.api._updater.applied == []                       # nothing changed
+    icon = page.locator("#update-icon")
+    icon.wait_for(state="visible")
+    assert icon.get_attribute("aria-label") == "Update available"
+    assert page.inner_text("#screen h1") == "What would you like to do?"
+    assert page.locator(".update-screen").count() == 0
+
+
+def test_the_update_screen_says_what_the_update_brings(updating):
+    page = updating(OFFER)
+    offered(page)
+    assert page.inner_text(".update-screen h1") == "A new version of Paperboy is ready"
+    assert page.locator(".versions dd").all_inner_texts() == [
+        "0.1.0 · aaaaaaa", "0.2.0 · fffffff · 2026-12-08"]
+    assert "What's new (3 changes)" in page.inner_text(".update-screen h2")
+    assert page.locator(".changes li").all_inner_texts() == [
+        "Scroll through the pages to redact", "<b>Bold</b> & plain", "and 1 more"]
+    assert page.locator(".changes b").count() == 0               # titles shown as text
+    assert page.locator("#update-icon").get_attribute("aria-current") == "page"
+    assert page.locator("#menu button[aria-current]").count() == 0
+    assert page.api._updater.applied == []                       # nothing changed yet
+
+
+def test_an_offer_without_a_version_number_or_date_names_the_commit(updating):
+    page = updating({**OFFER, "version": None, "date": None, "count": 1, "changes": ["One"]})
+    offered(page)
+    assert page.locator(".versions dd").nth(1).inner_text() == "fffffff"
+    assert "What's new (1 change)" in page.inner_text(".update-screen h2")
+
+
+@pytest.mark.parametrize("away", ["#menu button[data-tool='merge_pdfs']", ".brand"])
+def test_choosing_something_else_leaves_the_update_for_later(updating, away):
+    page = updating(OFFER)
+    offered(page)
+    if away == ".brand":
+        page.evaluate("window.paperboy.welcome()")
+    else:
+        page.click(away)
+    assert page.locator(".update-screen").count() == 0
+    assert page.locator("#update-icon").is_visible()               # still on offer
+    assert page.locator("#update-icon").get_attribute("aria-current") is None
+    assert page.api._updater.applied == []
+    offered(page)                                                   # and can come back
+    assert page.locator(".update-screen button:has-text('Update now')").is_enabled()
 
 
 def test_update_now_updates_and_restarts(updating):
     page = updating(OFFER)
-    page.click(".update button:has-text('Update now')")
+    offered(page)
+    page.click(".update-screen button:has-text('Update now')")
     page.wait_for_function(
         "document.querySelector('.update-status').textContent.includes('restarting')")
     assert page.api._updater.applied == ["f" * 40]
-    assert page.locator(".update button:has-text('Updated')").is_disabled()
-    assert page.locator(".update button:has-text('Later')").is_disabled()
+    assert page.locator(".update-screen button:has-text('Updated')").is_disabled()
+
+
+def test_what_the_update_said_is_kept_on_coming_back(updating):
+    page = updating(OFFER)
+    offered(page)
+    page.click(".update-screen button:has-text('Update now')")
+    page.wait_for_function(
+        "document.querySelector('.update-status').textContent.includes('restarting')")
+    page.evaluate("window.paperboy.welcome()")
+    offered(page)
+    assert "restarting" in status(page).inner_text()
+    assert page.locator(".update-screen button:has-text('Updated')").is_disabled()
 
 
 def test_an_update_without_a_restart_asks_to_reopen(updating):
     page = updating(OFFER, restart=False)
-    page.click(".update button:has-text('Update now')")
+    offered(page)
+    page.click(".update-screen button:has-text('Update now')")
     page.wait_for_function(
         "document.querySelector('.update-status').textContent.includes('open it again')")
 
 
 def test_reopen_by_hand_when_the_restart_fails(updating):
     page = updating(OFFER)
-    page.click(".update button:has-text('Update now')")
+    offered(page)
+    page.click(".update-screen button:has-text('Update now')")
     page.wait_for_function(
         "document.querySelector('.update-status').textContent.includes('restarting')")
+    page.evaluate("window.paperboy.welcome()")                     # looking elsewhere
     page.evaluate("window.paperboy.reopenByHand(null)")            # couldn't start it
-    assert "Close Paperboy and open it again" in page.inner_text(".update-status")
+    assert "Close Paperboy and open it again" in status(page).inner_text()  # shown again
     page.evaluate("window.paperboy.reopenByHand('/tmp/paperboy-restart-x.log')")   # it quit
-    status = page.locator(".update-status")
-    assert "didn't open" in status.inner_text() and "/tmp/paperboy-restart-x.log" in \
-        status.inner_text() and "error" in status.get_attribute("class")
+    assert "didn't open" in status(page).inner_text() and "/tmp/paperboy-restart-x.log" in \
+        status(page).inner_text() and "error" in status(page).get_attribute("class")
+    assert page.locator(".update-screen button:has-text('Updated')").is_disabled()
+
+
+def test_reopen_by_hand_without_an_offer_does_nothing(app):
+    app.evaluate("window.paperboy.reopenByHand(null)")
+    assert app.locator(".update-screen").count() == 0
 
 
 def test_a_check_that_throws_offers_nothing(browser, settings, monkeypatch):
@@ -1126,7 +1187,7 @@ def test_a_check_that_throws_offers_nothing(browser, settings, monkeypatch):
     try:
         app_harness.load(page, Broken(settings))
         page.wait_for_timeout(300)
-        assert page.locator(".update").count() == 0
+        assert page.locator("#update-icon").is_hidden()
         assert page.locator("#menu button").count() > 10               # the app still works
     finally:
         page.close()
@@ -1136,13 +1197,23 @@ def test_a_failed_update_says_why_and_can_be_tried_again(updating):
     from paperboy.app.update import UpdateError
     page = updating(OFFER, fails=UpdateError("Paperboy couldn't apply the update; nothing "
                                              "was changed"))
-    page.click(".update button:has-text('Update now')")
+    offered(page)
+    page.click(".update-screen button:has-text('Update now')")
     page.wait_for_selector(".update-status.error")
-    assert "nothing was changed" in page.inner_text(".update-status")
-    again = page.locator(".update button:has-text('Try again')")
+    assert "nothing was changed" in status(page).inner_text()
+    again = page.locator(".update-screen button:has-text('Try again')")
     assert again.is_enabled()
-    assert page.locator(".update button:has-text('Later')").is_enabled()
     again.click()
     page.wait_for_function(
         "document.querySelector('.update-status').textContent.includes('restarting')")
     assert page.api._updater.applied == ["f" * 40]
+
+
+def test_a_bridge_failure_while_updating_says_so(updating):
+    page = updating(OFFER)
+    offered(page)
+    page.evaluate("() => { window.pywebview.api.update_apply ="
+                  " () => Promise.reject(new Error('bridge')); }")
+    page.click(".update-screen button:has-text('Update now')")
+    page.wait_for_selector(".update-status.error")
+    assert "Paperboy is as it was" in status(page).inner_text()

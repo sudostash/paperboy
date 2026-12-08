@@ -48,7 +48,9 @@ class Offer:
     """A newer version on GitHub, as update.Checkout would offer it (never applied)."""
 
     def check(self) -> dict:
-        return {"state": "available", "target": "0" * 40, "count": 3, "changes": [
+        return {"state": "available", "target": "9c1e27a" + "0" * 33,
+                "head": "4d2ffb9" + "0" * 33, "count": 3, "version": "0.1.0",
+                "date": "2026-12-08", "changes": [
             "Scroll through the pages to redact", "Redact by drawing boxes on the pages",
             "Say how to install Paperboy before it's on PyPI"]}
 
@@ -164,11 +166,11 @@ def play(page, folder: Path, pause: float) -> None:
     page.evaluate(POINTER)
     film.wait(2)
 
-    # A newer Paperboy on GitHub, offered at the top of the window: later, for now.
-    page.wait_for_selector(".update")
-    film.click(".update summary")
-    film.wait(1.5)
-    film.click(".update button:has-text('Later')")
+    # A newer Paperboy on GitHub: the green icon at the top right says what it brings;
+    # choosing a tool instead leaves it for later.
+    page.wait_for_selector("#update-icon:not([hidden])")
+    film.click("#update-icon")
+    film.wait(2.5)
 
     # Three receipts and a photo, into one PDF.
     film.click("#menu button[data-tool=images_to_pdf]")

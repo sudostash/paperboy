@@ -42,6 +42,7 @@ PIP_TIMEOUT = 1800        # seconds, for reinstalling when the dependencies chan
 MAX_LISTED = 10           # the newest commits named in an offer
 DEPENDENCY_FILES = ("pyproject.toml",)
 COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")   # SHA-1 or SHA-256 object names
+VERSION = re.compile(r'^version\s*=\s*"([^"\n]{1,40})"', re.M)   # in pyproject.toml
 # Variables that would point git at another repository than Paperboy's folder.
 ELSEWHERE = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
              "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE",
@@ -156,8 +157,10 @@ class Checkout:
 
     def check(self) -> dict:
         """Whether main on GitHub is ahead of this checkout: {"state": "current"}, or
-        "available" with the commit to update to ("target"), how many commits that is
-        and the newest of their titles. UpdateError says why none can be offered."""
+        "available" with the commit to update to ("target"), its version number and date
+        (None if unreadable), the commit checked out now ("head"), how many commits the
+        update is and the newest of their titles. UpdateError says why none can be
+        offered."""
         head = self._ready()
         self._git("fetch", "--quiet", "--no-tags", REMOTE,
                   f"+refs/heads/{BRANCH}:{REF}",
@@ -181,8 +184,25 @@ class Checkout:
                               failure="Paperboy couldn't read the update"))
         titles = self._git("log", f"--max-count={MAX_LISTED}", "--format=%s", span,
                            failure="Paperboy couldn't read the update")
-        return {"state": "available", "target": target, "count": count,
+        return {"state": "available", "target": target, "head": head, "count": count,
+                "version": self._version(target), "date": self._date(target),
                 "changes": [t for t in titles.splitlines() if t.strip()]}
+
+    def _version(self, commit: str) -> str | None:
+        """The version number pyproject.toml gives at *commit*."""
+        try:
+            text = self._git("show", f"{commit}:pyproject.toml", failure="")
+        except UpdateError:
+            return None
+        found = VERSION.search(text)
+        return found.group(1) if found else None
+
+    def _date(self, commit: str) -> str | None:
+        """When *commit* was made, as YYYY-MM-DD."""
+        try:
+            return self._git("log", "-1", "--format=%cs", commit, failure="") or None
+        except UpdateError:
+            return None
 
     def apply(self, target: str) -> dict:
         """Move the checkout forward to *target* (a commit check offered), reinstalling

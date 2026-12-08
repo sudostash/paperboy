@@ -121,11 +121,48 @@ def test_nothing_new(repos):
 
 def test_an_update_is_offered_with_what_changed(repos):
     _, upstream, mine = repos
+    head = git(mine, "rev-parse", "HEAD")
     target = publish(upstream, ("a.txt", "a", "Add a"), ("b.txt", "b", "Add b"))
     found = checkout(mine).check()
-    assert found == {"state": "available", "target": target, "count": 2,
+    date = git(upstream, "log", "-1", "--format=%cs")
+    assert found == {"state": "available", "target": target, "head": head, "count": 2,
+                     "version": None, "date": date,              # pyproject.toml has none
                      "changes": ["Add b", "Add a"]}                  # newest first
     assert not (mine / "a.txt").exists()                            # nothing changed yet
+
+
+@pytest.mark.parametrize("text, version", [
+    ('[project]\nname = "x"\nversion = "0.2.0"\n', "0.2.0"),
+    ("[project]\nname = 'y'\n", None),
+    ('[project]\nversion = "' + "9" * 41 + '"\n', None),        # not a version number
+])
+def test_an_offer_gives_the_new_version_number(repos, text, version):
+    _, upstream, mine = repos
+    publish(upstream, ("pyproject.toml", text, "Bump"))
+    assert checkout(mine).check()["version"] == version
+
+
+def test_an_offer_without_a_pyproject_has_no_version_number(repos):
+    _, upstream, mine = repos
+    git(upstream, "rm", "-q", "pyproject.toml")
+    git(upstream, "commit", "-q", "-m", "Drop it")
+    git(upstream, "push", "-q", "origin", "main")
+    found = checkout(mine).check()
+    assert found["state"] == "available" and found["version"] is None
+
+
+def test_an_unreadable_date_is_left_out(repos, monkeypatch):
+    _, upstream, mine = repos
+    publish(upstream, ("a.txt", "a", "Add a"))
+    here = checkout(mine)
+    real = here._git
+
+    def no_log_one(*args, **kw):
+        if args[:2] == ("log", "-1"):
+            raise U.UpdateError("")
+        return real(*args, **kw)
+    monkeypatch.setattr(here, "_git", no_log_one)
+    assert here.check()["date"] is None
 
 
 def test_only_the_newest_changes_are_named(repos):

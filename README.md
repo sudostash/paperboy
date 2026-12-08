@@ -272,10 +272,11 @@ Some things to know:
 - **Updates:** if Paperboy runs from a copy of this repository (a `git clone`
   installed with `pip install -e`, as in [Install](#install)), as this icon usually
   does, the app looks on GitHub for a newer version each time it opens (a `git fetch`
-  of `main`). When there is one, a note at the top of the window says so, with the list
-  of what changed. **Update now** brings the copy up to date, installs any new
-  dependencies and reopens the app; **Later** asks again next time. Nothing changes
-  until you click.
+  of `main`). When there is one, a green download icon shows at the top right; it opens
+  a screen with this version, the new one (its number, code and date) and what changed.
+  **Update now** brings the copy up to date, installs any new dependencies and reopens
+  the app; choosing a tool instead leaves it for later, and the icon stays. Nothing
+  changes until you click.
   - It only updates a copy that's on `main` with no edits to its files, only forward,
     and not if the update would add a file where you already have one (it names the
     file instead). Files of your own in the folder are left alone.

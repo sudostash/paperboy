@@ -98,19 +98,27 @@ button, input, select, textarea { font: inherit; color: inherit; }
   background: var(--warn-soft); border-radius: 8px; padding: 8px 12px; margin: -6px 0 18px;
   font-size: 13px;
 }
-/* a newer version, offered at the top of the window (update.py) */
-.update {
-  display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px 16px;
-  box-sizing: border-box; width: calc(100% - 64px); max-width: 696px;   /* the screen's */
-  margin: 16px auto 0; padding: 12px 16px; border-radius: var(--radius);
-  border: 1px solid var(--line); background: var(--panel); box-shadow: var(--shadow);
+/* a newer version: the icon at the top right, and its screen (update.py) */
+.update-icon {
+  position: fixed; top: 12px; right: 16px; z-index: 5;
+  width: 34px; height: 34px; border-radius: 50%; border: none; cursor: pointer;
+  display: grid; place-items: center;
+  background: var(--good); color: var(--accent-ink); box-shadow: var(--shadow);
 }
-.update-text { flex: 1 1 320px; }
-.update-text details { margin-top: 4px; font-size: 13px; }
-.update-text summary { cursor: pointer; color: var(--accent); }
-.update-text ul { margin: 6px 0 0; padding-left: 18px; }
-.update-actions { display: flex; gap: 8px; }
-.update-status { flex-basis: 100%; margin: 0; font-size: 13px; }
+.update-icon[hidden] { display: none; }
+.update-icon:hover { filter: brightness(1.1); }
+.update-icon[aria-current="page"] { outline: 2px solid var(--good); outline-offset: 3px; }
+.updatable .screen > :first-child > h1:first-child,
+.updatable .screen > h1:first-child { padding-right: 44px; }
+.versions { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 0 0 22px; }
+.versions dt { color: var(--muted); }
+.versions dd { margin: 0; font-variant-numeric: tabular-nums; }
+.update-screen h2 { font-size: 15px; margin: 0 0 8px; }
+.update-screen .actions { justify-content: flex-start; }
+.changes { margin: 0 0 22px; padding-left: 20px; }
+.changes li { margin: 3px 0; }
+.changes .muted { color: var(--muted); }
+.update-status { margin: 12px 0 0; font-size: 13px; }
 .update-status:empty { display: none; }
 .update-status.error { color: var(--bad); }
 .welcome { padding-top: 40px; }
