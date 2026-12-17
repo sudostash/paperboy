@@ -1217,3 +1217,102 @@ def test_a_bridge_failure_while_updating_says_so(updating):
     page.click(".update-screen button:has-text('Update now')")
     page.wait_for_selector(".update-status.error")
     assert "Paperboy is as it was" in status(page).inner_text()
+
+
+# --------------------------------------------------------------------------- #
+# Restricted PDFs
+# --------------------------------------------------------------------------- #
+
+NO_CHANGES = pikepdf.Permissions(modify_other=False, modify_annotation=False,
+                                 modify_form=False, modify_assembly=True)
+
+
+def restricted(path: Path, user: str = "", owner: str = "ownerpw", allow=NO_CHANGES) -> Path:
+    plain = letter(path.with_name("plain-" + path.name))
+    with pikepdf.open(plain) as pdf:
+        pdf.save(path, encryption=pikepdf.Encryption(user=user, owner=owner, R=6, allow=allow))
+    return path
+
+
+def note(page, name="input_path"):
+    return field(page, name).locator(".restricted")
+
+
+def test_a_restricted_pdf_is_said_to_be_as_soon_as_it_is_chosen(app, tmp_path):
+    src = restricted(tmp_path / "statement.pdf")
+    show(app, "redact_pdf")
+    drop(app, src)
+    note(app).wait_for()
+    text = note(app).inner_text()
+    assert text.startswith("This PDF is restricted.")
+    assert "doesn't allow changes to its pages, changes to its comments and links or " \
+           "filling in its form" in text
+    assert "owner password" in text and "Print" in text and "Save as PDF" in text
+    assert note(app).get_attribute("role") == "note"
+    assert field(app, "password").is_visible()                     # where to type it
+
+
+def test_the_owner_password_lifts_the_warning(app, tmp_path):
+    src = restricted(tmp_path / "statement.pdf")
+    show(app, "add_watermark")
+    drop(app, src)
+    note(app).wait_for()
+    field(app, "password").locator("input").fill("ownerpw")
+    field(app, "password").locator("input").dispatch_event("change")
+    note(app).wait_for(state="detached")
+    field(app, "password").locator("input").fill("wrong")         # back: restricted again
+    field(app, "password").locator("input").dispatch_event("change")
+    app.wait_for_timeout(500)
+    assert note(app).count() == 1
+
+
+def test_a_locked_pdf_says_once_its_open_password_is_typed(app, tmp_path):
+    src = restricted(tmp_path / "statement.pdf", user="userpw")
+    show(app, "rotate_pages")
+    drop(app, src)
+    app.wait_for_selector("#screen .file .detail:has-text('locked')")
+    assert note(app).count() == 0                                   # unknown yet
+    field(app, "password").locator("input").fill("userpw")
+    field(app, "password").locator("input").dispatch_event("change")
+    note(app).wait_for()
+    assert "changes to its pages" in note(app).inner_text()
+
+
+def test_an_unrestricted_pdf_says_nothing(app, tmp_path):
+    src = letter(tmp_path / "letter.pdf")
+    show(app, "redact_pdf")
+    drop(app, src)
+    app.wait_for_selector("#screen .file .detail:has-text('pages')")
+    assert note(app).count() == 0
+    opened = restricted(tmp_path / "open.pdf", allow=pikepdf.Permissions(modify_assembly=True))
+    drop(app, opened)
+    app.wait_for_selector("#screen .file .detail:has-text('password protected')")
+    assert note(app).count() == 0
+
+
+def test_a_restricted_pdf_in_a_list_is_said_to_be(app, tmp_path):
+    src = restricted(tmp_path / "statement.pdf",
+                     allow=pikepdf.Permissions(modify_assembly=False))
+    other = letter(tmp_path / "letter.pdf")
+    show(app, "merge_pdfs")
+    drop(app, other, src)
+    note(app, "input_paths").wait_for()
+    assert note(app, "input_paths").count() == 1
+    assert "adding, removing, reordering or rotating pages" in \
+        note(app, "input_paths").inner_text()
+
+
+def test_a_recheck_for_a_file_since_replaced_is_dropped(app, tmp_path):
+    src = restricted(tmp_path / "statement.pdf")
+    show(app, "rotate_pages")
+    drop(app, src)
+    note(app).wait_for()
+    app.evaluate("""() => { const real = window.pywebview.api.file_info;
+        window.pywebview.api.file_info = (p, pw) => pw ? new Promise((ok) =>
+            setTimeout(() => ok(real(p, pw)), 400)) : real(p, pw); }""")
+    field(app, "password").locator("input").fill("ownerpw")
+    field(app, "password").locator("input").dispatch_event("change")
+    drop(app, restricted(tmp_path / "other.pdf"))                  # before the answer
+    app.wait_for_timeout(900)
+    assert note(app).count() == 1                                   # still the new file's
+    assert "other.pdf" in field(app, "input_path").inner_text()

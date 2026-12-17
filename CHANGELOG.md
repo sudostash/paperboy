@@ -7,6 +7,14 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- The app says when a chosen PDF is restricted, as soon as it's chosen: under the file it
+  names what its permissions forbid (changes to its pages, copying its text, adding,
+  removing, reordering or rotating pages, changes to comments and links, filling in its
+  form), with the ways round it (its owner password, or Print → Save as PDF in Preview
+  for your own document). Typing the owner password lifts the warning; a PDF with an
+  open password says once it's typed. New `engine.base.restrictions`, which names
+  exactly what the tools' permission checks refuse; `Api.file_info` reports it and
+  takes an optional password.
 - The app offers updates, when it runs from a git checkout of Paperboy (as the README's
   Desktop shortcut does): each time it opens it fetches `main` from GitHub, and if that
   has moved on, a green download icon shows at the top right of the window. It opens an

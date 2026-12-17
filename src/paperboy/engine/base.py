@@ -298,6 +298,26 @@ def _restricted(pdf: pikepdf.Pdf) -> bool:
     return pdf.is_encrypted and not pdf.owner_password_matched
 
 
+def restrictions(pdf: pikepdf.Pdf) -> list[str]:
+    """What the PDF's permissions stop the tools doing, in words, as the require_*
+    checks below refuse it: nothing once it's opened with the owner password."""
+    if not _restricted(pdf):
+        return []
+    allow = pdf.allow
+    out = []
+    if not allow.modify_other:
+        out.append("changes to its pages")
+    if not allow.extract:
+        out.append("copying its text")
+    if not allow.modify_assembly:
+        out.append("adding, removing, reordering or rotating pages")
+    if not allow.modify_annotation:
+        out.append("changes to its comments and links")
+    if not (allow.modify_form or allow.modify_annotation):
+        out.append("filling in its form")
+    return out
+
+
 def require_modify_permission(pdf: pikepdf.Pdf, action: str = "changing its pages") -> None:
     """Refuse changing the document (page content, document information) when the PDF
     forbids it, unless opened as owner."""

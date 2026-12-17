@@ -214,6 +214,13 @@ def play(page, folder: Path, pause: float) -> None:
     film.run()
     film.wait(1.5)
 
+    # A copy that forbids changes says so as soon as it's chosen, with what to do.
+    page.locator("[data-field=input_path]").scroll_into_view_if_needed()
+    film.click("[data-field=input_path] button:has-text('Change…')")
+    page.wait_for_selector("[data-field=input_path] .restricted")
+    film.point("[data-field=input_path] .restricted")
+    film.wait(3.5)
+
 
 def record(out: Path = OUT, headed: bool = False, pause: float = 1.0,
            browser=None) -> Path:
@@ -230,7 +237,8 @@ def record(out: Path = OUT, headed: bool = False, pause: float = 1.0,
     folder = workspace()
     try:
         names = ["receipt-taxi.jpg", "receipt-hotel.jpg", "lease-photo.jpg", "report.pdf",
-                 "invoice.pdf", "quote.pdf", "proposal.pdf", "case-file.pdf"]
+                 "invoice.pdf", "quote.pdf", "proposal.pdf", "case-file.pdf",
+                 "case-file-restricted.pdf"]
         demo_pdfs.build(names, folder)
         api = Picker([
             [str(folder / n) for n in ("receipt-hotel.jpg", "receipt-taxi.jpg",
@@ -238,6 +246,7 @@ def record(out: Path = OUT, headed: bool = False, pause: float = 1.0,
             [str(folder / n) for n in ("report.pdf", "invoice.pdf", "quote.pdf")],
             [str(folder / "proposal.pdf")],
             [str(folder / "case-file.pdf")],
+            [str(folder / "case-file-restricted.pdf")],
         ])
         videos = out / "videos"
         raw = out / "app" / "raw"
