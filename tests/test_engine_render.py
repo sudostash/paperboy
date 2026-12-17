@@ -554,3 +554,70 @@ def test_page_picture_of_a_page_with_nothing_to_show(tmp_path, settings):
     src = _turned(_marked_pdf(tmp_path / "m.pdf", pages=1), crop=[700, 900, 800, 1000])
     with pytest.raises(PdfUserError, match="Page 1 has nothing to show"):
         render.page_picture(src, settings, 1, 400)
+
+
+# --- page_thumbnails ------------------------------------------------------------------
+
+
+def _pages(path, n, crop_last=False):
+    c = canvas.Canvas(str(path), pagesize=(612, 792))
+    for i in range(n):
+        if i == 1:
+            c.setPageSize((792, 612))                          # page 2 is landscape
+        else:
+            c.setPageSize((612, 792))
+        c.drawString(72, 72, f"Page {i + 1}")
+        c.showPage()
+    c.save()
+    if crop_last:
+        with pikepdf.open(path, allow_overwriting_input=True) as pdf:
+            pdf.pages[-1].obj.CropBox = pikepdf.Array([700, 900, 800, 1000])  # off the page
+            pdf.save(path)
+    return path
+
+
+def test_thumbnails_are_small_jpegs_of_the_pages_asked_for(tmp_path, settings):
+    src = _pages(tmp_path / "doc.pdf", 5)
+    total, shown = render.page_thumbnails(src, settings, 2, 3, 120)
+    assert total == 5 and [t["page"] for t in shown] == [2, 3, 4]
+    for t in shown:
+        image = Image.open(io.BytesIO(t["image"]))
+        assert image.format == "JPEG" and max(image.size) == 120
+        assert (t["width"], t["height"]) == image.size
+    assert shown[0]["width"] > shown[0]["height"]                 # landscape stays so
+    assert shown[1]["height"] > shown[1]["width"]
+
+
+def test_thumbnails_stop_at_the_last_page(tmp_path, settings):
+    src = _pages(tmp_path / "doc.pdf", 3)
+    assert [t["page"] for t in render.page_thumbnails(src, settings, 2, 12, 100)[1]] == [2, 3]
+    assert render.page_thumbnails(src, settings, 9, 3, 100) == (3, [])
+
+
+def test_a_page_that_shows_nothing_has_no_thumbnail(tmp_path, settings):
+    src = _pages(tmp_path / "doc.pdf", 2, crop_last=True)
+    _, shown = render.page_thumbnails(src, settings, 1, 2, 100)
+    assert shown[0]["image"] and shown[1] == {"page": 2, "image": None, "width": 0, "height": 0}
+
+
+@pytest.mark.parametrize("args, said", [
+    ((1, 1, 59), "max_side_px must be between 60 and 400"),
+    ((1, 1, 401), "max_side_px must be between"),
+    ((0, 1, 100), "first must be a whole number from 1"),
+    ((True, 1, 100), "first must be"),
+    ((1, 0, 100), "count must be"),
+    ((1, 1.5, 100), "count must be"),
+    ((1, render.THUMBS_MAX_PAGES + 1, 100), "At most 12 pages at a time"),
+])
+def test_thumbnails_refuse_what_they_cant_do(tmp_path, settings, args, said):
+    src = _pages(tmp_path / "doc.pdf", 2)
+    with pytest.raises(PdfUserError, match=said):
+        render.page_thumbnails(src, settings, *args)
+
+
+def test_thumbnails_of_a_locked_pdf_need_its_password(tmp_path, settings, marked):
+    locked = _restricted(tmp_path, marked)                         # copying forbidden, too
+    with pytest.raises(PdfUserError):
+        render.page_thumbnails(locked, settings, 1, 1, 100)
+    total, shown = render.page_thumbnails(locked, settings, 1, 1, 100, "user")
+    assert total >= 1 and shown[0]["image"]                        # viewing is allowed

@@ -163,8 +163,8 @@ paperboy app                        # opens the app
 
 [Watch the app at work](https://github.com/sudostash/paperboy/releases/download/demo-videos/app.webm):
 two receipts and a photo made into one PDF, three PDFs merged in a new order, a
-proposal stamped DRAFT, and a customer's name, signature and phone number redacted by
-boxing them on the pages.
+report's pages rearranged on their pictures, a proposal stamped DRAFT, and a customer's
+name, signature and phone number redacted by boxing them on the pages.
 
 - **What's in it:** 53 of the tools, in eight groups (Create, Combine & split, Pages,
   Edit, Protect & privacy, Read & export, Fix & archive, Inspect), with a search box
@@ -179,6 +179,13 @@ boxing them on the pages.
   to take it away. Pages are shown as you scroll near them, so long PDFs open quickly. Cover whole words: a box that cuts through letters makes that page a
   picture of itself, so nothing is left half-covered. Words and patterns can still be
   typed instead, or as well. Drawing needs a mouse or trackpad.
+- **Choose pages by sight:** **Delete pages**, **Extract pages**, **Rotate pages**,
+  **Rearrange pages** and **Split PDF** show the PDF's pages as small pictures under the
+  pages box. Click pages to choose them (Shift-click for a run), drag them into a new
+  order (or use the arrows; ✕ leaves one out), or click between two to cut there; Rotate
+  shows the chosen pages turned. What you do is written into the box as page numbers,
+  and what you type there shows on the pictures. Pictures come as you scroll, so long
+  PDFs open quickly; past 500 pages, type the pages instead.
 - **Passwords:** drop a locked PDF and a password box appears for it. Passwords you type
   in the app stay on this computer, so `PAPERBOY_REQUIRE_PASSWORD_REFERENCES` (which keeps
   passwords out of an AI chat) doesn't apply to it.

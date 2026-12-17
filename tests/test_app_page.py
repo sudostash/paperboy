@@ -1217,3 +1217,195 @@ def test_a_bridge_failure_while_updating_says_so(updating):
     page.click(".update-screen button:has-text('Update now')")
     page.wait_for_selector(".update-status.error")
     assert "Paperboy is as it was" in status(page).inner_text()
+
+
+# --------------------------------------------------------------------------- #
+# Page grids
+# --------------------------------------------------------------------------- #
+
+
+def numbered(path: Path, pages: int) -> Path:
+    from reportlab.pdfgen import canvas
+    c = canvas.Canvas(str(path), pagesize=(612, 792))
+    for n in range(1, pages + 1):
+        c.setFont("Helvetica", 60)
+        c.drawString(200, 400, f"P{n}")
+        c.showPage()
+    c.save()
+    return path
+
+
+def gridded(page, tool, src):
+    show(page, tool)
+    drop(page, src)
+    page.wait_for_selector(".pagegrid .pagegrid-pic img")
+
+
+def typed(page, name):
+    return field(page, name).locator("input").first.input_value()
+
+
+def page_texts(path: Path) -> list[str]:
+    return [p.extract_text().strip() for p in PdfReader(str(path)).pages]
+
+
+def test_choosing_pages_on_the_grid_fills_the_field(app, tmp_path):
+    src = numbered(tmp_path / "doc.pdf", 9)
+    gridded(app, "delete_pages", src)
+    assert app.locator(".pagegrid-page").count() == 9
+    app.click(".pagegrid-page[data-page='2']")
+    app.click(".pagegrid-page[data-page='4']")
+    app.click(".pagegrid-page[data-page='7']", modifiers=["Shift"])   # 4 to 7
+    assert typed(app, "pages") == "2, 4-7"
+    assert app.inner_text(".pagegrid-how").startswith("5 of 9 pages chosen.")
+    app.click(".pagegrid-page[data-page='5']")                       # and one off again
+    assert typed(app, "pages") == "2, 4, 6, 7"
+    assert app.locator(".pagegrid-page[aria-pressed='true']").count() == 4
+
+
+def test_typing_pages_shows_them_on_the_grid(app, tmp_path):
+    src = numbered(tmp_path / "doc.pdf", 9)
+    gridded(app, "extract_pages", src)
+    field(app, "pages").locator("input").fill("1, 3-4, 8-")
+    chosen = app.locator(".pagegrid-page[aria-pressed='true']")
+    assert [int(chosen.nth(i).get_attribute("data-page")) for i in range(chosen.count())] == \
+        [1, 3, 4, 8, 9]
+    field(app, "pages").locator("input").fill("1, 3-x")              # not plain: left be
+    assert app.locator(".pagegrid-page[aria-pressed='true']").count() == 5
+    field(app, "pages").locator("input").fill("last")
+    assert app.locator(".pagegrid-page[aria-pressed='true']").get_attribute("data-page") == "9"
+
+
+def test_deleting_the_pages_chosen_on_the_grid(app, tmp_path):
+    src = numbered(tmp_path / "doc.pdf", 4)
+    gridded(app, "delete_pages", src)
+    app.click(".pagegrid-page[data-page='2']")
+    app.click(".pagegrid-page[data-page='3']")
+    run(app)
+    (out,) = [p for p in tmp_path.glob("doc*.pdf") if p != src]
+    assert page_texts(out) == ["P1", "P4"]
+
+
+def test_rearranging_on_the_grid(app, tmp_path):
+    src = numbered(tmp_path / "doc.pdf", 4)
+    gridded(app, "rearrange_pages", src)
+    assert typed(app, "page_order") == ""                            # nothing moved yet
+    app.click("[aria-label='Move page 4 earlier']")
+    assert typed(app, "page_order") == "1, 2, 4, 3"
+    app.click("[aria-label='Leave page 1 out']")
+    assert typed(app, "page_order") == "2, 4, 3"
+    assert app.inner_text(".pagegrid-how").startswith("3 of 4 pages kept.")
+    assert "Left out (1)" in app.inner_text(".pagegrid")
+    app.click("[aria-label='Add page 1 back, at the end']")
+    assert typed(app, "page_order") == "2, 4, 3, 1"
+    src_card = app.locator(".pagegrid-page[data-position='3']")      # drag 1 to the front
+    src_card.drag_to(app.locator(".pagegrid-page[data-position='0']"))
+    assert typed(app, "page_order") == "1, 2, 4, 3"
+    run(app)
+    (out,) = [p for p in tmp_path.glob("doc*.pdf") if p != src]
+    assert page_texts(out) == ["P1", "P2", "P4", "P3"]
+
+
+def test_typing_an_order_shows_it_on_the_grid(app, tmp_path):
+    src = numbered(tmp_path / "doc.pdf", 5)
+    gridded(app, "rearrange_pages", src)
+    field(app, "page_order").locator("input").fill("5-3, 1")
+    order = app.locator(".pagegrid-page:not(.out)")
+    assert [order.nth(i).get_attribute("data-page") for i in range(order.count())] == \
+        ["5", "4", "3", "1"]
+    assert app.locator(".pagegrid-page.out").get_attribute("data-page") == "2"
+    app.click("[aria-label='Move page 1 earlier']")
+    assert typed(app, "page_order") == "5, 4, 1, 3"
+
+
+def test_cutting_on_the_grid_writes_the_ranges(app, tmp_path):
+    src = numbered(tmp_path / "doc.pdf", 6)
+    gridded(app, "split_pdf", src)
+    app.click(".pagegrid-cut[data-after='2']")
+    app.click(".pagegrid-cut[data-after='5']")
+    assert typed(app, "ranges") == "1-2; 3-5; 6"
+    assert app.inner_text(".pagegrid-how").startswith("3 files.")
+    app.click(".pagegrid-cut[data-after='2']")                       # uncut
+    assert typed(app, "ranges") == "1-5; 6"
+    app.click(".pagegrid-cut[data-after='5']")
+    assert typed(app, "ranges") == ""                                # a file per page
+    field(app, "ranges").locator("input").fill("1-3; 4-6")
+    assert app.locator(".pagegrid-cut[aria-pressed='true']").get_attribute("data-after") == "3"
+    assert app.locator("button.pagegrid-cut").count() == 5           # none after the last
+
+
+def test_turning_shows_the_pages_turned(app, tmp_path):
+    src = numbered(tmp_path / "doc.pdf", 3)
+    gridded(app, "rotate_pages", src)
+    field(app, "degrees").locator("select").select_option(label="90° clockwise")
+    def turned(n):
+        return app.locator(f".pagegrid-page[data-page='{n}'] .pagegrid-pic").evaluate(
+            "e => e.style.transform")
+    assert all("rotate(90deg)" in turned(n) for n in (1, 2, 3))      # none chosen: all
+    app.click(".pagegrid-page[data-page='2']")
+    assert "rotate(90deg)" in turned(2) and turned(1) == "" and turned(3) == ""
+    field(app, "degrees").locator("select").select_option(label="180°")
+    assert "rotate(180deg) scale(1)" in turned(2)
+
+
+def test_a_long_pdfs_pictures_come_as_they_are_scrolled_to(app, tmp_path):
+    src = numbered(tmp_path / "long.pdf", 40)
+    calls = []
+    real = app.api.page_thumbnails
+    app.api.page_thumbnails = lambda *a: calls.append(a[1]) or real(*a)
+    gridded(app, "delete_pages", src)
+    app.wait_for_timeout(500)
+    assert app.locator(".pagegrid-page").count() == 40
+    assert 1 in calls and 37 not in calls                            # not all at once
+    app.evaluate("() => { const g = document.querySelector('.pagegrid');"
+                 " g.scrollTop = g.scrollHeight; }")
+    app.wait_for_selector(".pagegrid-page[data-page='40'] img")
+    assert 37 in calls and len(calls) == len(set(calls))             # each batch once
+
+
+def test_a_locked_pdf_shows_its_pages_once_its_password_is_typed(app, tmp_path, make_encrypted):
+    src = make_encrypted("locked.pdf", password="pw", pages=3)
+    show(app, "delete_pages")
+    drop(app, src)
+    app.wait_for_selector(".pagegrid-how")
+    assert app.locator(".pagegrid-page").count() == 0
+    field(app, "password").locator("input").fill("pw")
+    field(app, "password").locator("input").dispatch_event("change")
+    app.wait_for_selector(".pagegrid .pagegrid-pic img")
+    assert app.locator(".pagegrid-page").count() == 3
+
+
+def test_a_very_long_pdf_is_typed_not_shown(app, tmp_path):
+    src = numbered(tmp_path / "doc.pdf", 2)
+    real = app.api.file_info
+    app.api.file_info = lambda *a: {**real(*a), "pages": 501}
+    show(app, "delete_pages")
+    drop(app, src)
+    app.wait_for_selector(".pagegrid-how:has-text('501 pages')")
+    assert app.locator(".pagegrid-page").count() == 0
+
+
+def test_a_grid_that_cant_show_says_why(app, tmp_path):
+    src = numbered(tmp_path / "doc.pdf", 3)
+    app.api.page_thumbnails = lambda *a: {"error": "Something particular"}
+    show(app, "delete_pages")
+    drop(app, src)
+    app.wait_for_selector(".pagegrid-how:has-text('Something particular')")
+
+
+def test_another_file_clears_the_grid(app, tmp_path):
+    gridded(app, "delete_pages", numbered(tmp_path / "a.pdf", 3))
+    app.click(".pagegrid-page[data-page='2']")
+    drop(app, numbered(tmp_path / "b.pdf", 5))
+    app.wait_for_selector(".pagegrid-page[data-page='5']")
+    assert app.locator(".pagegrid-page[aria-pressed='true']").count() == 0
+    assert typed(app, "pages") == ""                                # its pages, not a's
+
+
+def test_pages_typed_before_choosing_the_pdf_are_kept(app, tmp_path):
+    show(app, "delete_pages")
+    field(app, "pages").locator("input").fill("2-3")
+    drop(app, numbered(tmp_path / "a.pdf", 4))
+    app.wait_for_selector(".pagegrid-page[aria-pressed='true']")
+    chosen = app.locator(".pagegrid-page[aria-pressed='true']")
+    assert [chosen.nth(i).get_attribute("data-page") for i in range(chosen.count())] == ["2", "3"]

@@ -36,6 +36,7 @@ THUMB_PX = 240                 # a preview's long side
 THUMB_MAX_PIXELS = 50_000_000  # a larger picture gets no preview (JPEGs decode smaller)
 MAX_LISTED_ERRORS = 3          # argument problems named in one message
 PAGE_PX = 1400                 # a page's long side in the page view (Redact's boxes)
+GRID_PX = 220                  # a page's long side in the page grids (choosing pages)
 
 
 def _server():
@@ -189,6 +190,27 @@ class Api:
                 "page": info["page"], "pages": info["total_pages"],
                 "width": info["width_px"], "height": info["height_px"],
                 "place": placement(info["box"], info["rotation"])}
+
+    @_own_page
+    def page_thumbnails(self, path: str, first: int, count: int,
+                        password: str | None = None) -> dict:
+        """Small pictures of some of a PDF's pages, for choosing pages by sight:
+        {"pages": the count, "thumbs": [{"page", "image" (a data: URL, or None if the
+        page shows nothing), "width", "height"}]} or {"error": message}."""
+        if self._updating:
+            return {"error": UPDATED}
+        try:
+            from ..engine.render import page_thumbnails
+            total, shown = page_thumbnails(self._input(path), self._settings, first, count,
+                                           GRID_PX, password or None)
+        except PdfUserError as exc:
+            return {"error": str(exc)}
+        except Exception:
+            logger.exception("Showing pages failed")
+            return {"error": "Paperboy couldn't show this PDF's pages"}
+        return {"pages": total, "thumbs": [
+            {**t, "image": "data:image/jpeg;base64," + base64.b64encode(t["image"]).decode()
+             if t["image"] else None} for t in shown]}
 
     @_own_page
     def form_fields(self, path: str, password: str | None = None) -> dict:

@@ -7,6 +7,14 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- Choose pages by sight, in the app: Delete, Extract, Rotate, Rearrange pages and Split
+  PDF show the PDF's pages as small pictures beside the pages box, kept in step with
+  it both ways. Click pages to choose them (Shift-click for a run; Rotate shows them
+  turned), drag them into a new order (or use the arrows, ✕ to leave one out, Add back
+  to return it), or click between two to cut there. Pictures come twelve at a time as
+  they're scrolled near; past 500 pages the pages are typed. New
+  `engine.render.page_thumbnails` (small JPEGs of a run of pages from one opening of
+  the file) and `Api.page_thumbnails`.
 - The app offers updates, when it runs from a git checkout of Paperboy (as the README's
   Desktop shortcut does): each time it opens it fetches `main` from GitHub, and if that
   has moved on, a green download icon shows at the top right of the window. It opens an
