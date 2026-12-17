@@ -136,6 +136,12 @@ scroll through them, dragging a box over a name, a signature or a photo on any p
 view keeps count of which page you're on and which pages have boxes. Click **Redact**, and what's under the boxes is removed from the
 new file, not just covered.
 
+To take personal details out before sharing a statement (or giving it to an AI), open
+**Review personal data**, drop the PDF and click **Find personal data**. Type your name,
+address or account number under **Also look for** to find those too. Everything found is
+listed and marked on its page, ticked; untick anything to keep (or click its mark on the
+page), then click **Redact**: only what's ticked is removed, in a new copy.
+
 When you run Paperboy from a copy of this repository, the app looks for a newer
 version on GitHub each time it opens. If there is one, a green download icon shows at
 the top right. Click it to see the new version and what's new, then **Update now** to

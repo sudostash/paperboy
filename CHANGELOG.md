@@ -7,6 +7,17 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- Review personal data, in the app: a screen for `redact_sensitive_data`. **Find
+  personal data** looks for the kinds the tool finds, plus words typed under **Also look
+  for** (a name, an address, an account number); each item is listed with its kind and
+  page and marked on its page in the scrolling page view, everything ticked. Unticking
+  an item in the list or clicking its mark keeps it; **Redact** removes only what's
+  ticked, into a new copy. Python keeps what it found (the page only says which items to
+  redact, by number), and refuses a redaction whose file, kinds, words or pages differ
+  from the search's, or whose file changed since; a search is used for one redaction and
+  expires after 30 minutes. The screen says that copies in the file's details,
+  bookmarks or attachments stay (Remove hidden data takes those). The page view is shared with Redact's
+  drawing. New `Api.find_personal_data`; the demos have a sample bank statement.
 - The app offers updates, when it runs from a git checkout of Paperboy (as the README's
   Desktop shortcut does): each time it opens it fetches `main` from GitHub, and if that
   has moved on, a green download icon shows at the top right of the window. It opens an

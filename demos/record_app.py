@@ -214,6 +214,21 @@ def play(page, folder: Path, pause: float) -> None:
     film.run()
     film.wait(1.5)
 
+    # A bank statement's personal details found, the address kept, the rest redacted.
+    film.click("#menu button[data-tool=redact_sensitive_data]")
+    film.click("[data-field=input_path] button:has-text('Choose…')")
+    page.wait_for_selector(".pageslot[data-page='1'] img")
+    film.type("[data-field=texts] textarea", "Jordan Rivera\n48 Lantern Street, Apt 5\n"
+                                              "7730 0412 5581")
+    film.click(".find-bar button")
+    page.wait_for_selector(".found-list li")
+    page.locator("[data-field=review]").scroll_into_view_if_needed()
+    film.wait(2)
+    film.click(".found-list li:nth-child(2) input")         # the address stays
+    film.wait(1.5)
+    film.run()
+    film.wait(1.5)
+
 
 def record(out: Path = OUT, headed: bool = False, pause: float = 1.0,
            browser=None) -> Path:
@@ -230,7 +245,8 @@ def record(out: Path = OUT, headed: bool = False, pause: float = 1.0,
     folder = workspace()
     try:
         names = ["receipt-taxi.jpg", "receipt-hotel.jpg", "lease-photo.jpg", "report.pdf",
-                 "invoice.pdf", "quote.pdf", "proposal.pdf", "case-file.pdf"]
+                 "invoice.pdf", "quote.pdf", "proposal.pdf", "case-file.pdf",
+                 "bank-statement.pdf"]
         demo_pdfs.build(names, folder)
         api = Picker([
             [str(folder / n) for n in ("receipt-hotel.jpg", "receipt-taxi.jpg",
@@ -238,6 +254,7 @@ def record(out: Path = OUT, headed: bool = False, pause: float = 1.0,
             [str(folder / n) for n in ("report.pdf", "invoice.pdf", "quote.pdf")],
             [str(folder / "proposal.pdf")],
             [str(folder / "case-file.pdf")],
+            [str(folder / "bank-statement.pdf")],
         ])
         videos = out / "videos"
         raw = out / "app" / "raw"
