@@ -125,7 +125,9 @@ programs the app looks for.
    (merging, images to PDF, cleaning up scans), drag the files into order, or use the
    arrows beside each one.
 3. **Set the options.** The usual ones are showing; the rest are under **More options**.
-   A locked PDF gets a password box. Where to save is filled in for you next to your
+   A locked PDF gets a password box. A PDF whose maker restricted it (no changes, no
+   copying) says so under its name as soon as you choose it, with what to do about it.
+   Where to save is filled in for you next to your
    files, or leave it empty for the tool's usual name (`report_rotated.pdf`).
 4. **Click the button** at the bottom (**Merge**, **Make PDF**, **Redact**...). The result
    says where it saved the file, with **Open** and **Show in Finder**; tools that read
@@ -135,6 +137,12 @@ To black something out, open **Redact** and drop the PDF: its pages appear, and 
 scroll through them, dragging a box over a name, a signature or a photo on any page. The
 view keeps count of which page you're on and which pages have boxes. Click **Redact**, and what's under the boxes is removed from the
 new file, not just covered.
+
+To take personal details out before sharing a statement (or giving it to an AI), open
+**Review personal data**, drop the PDF and click **Find personal data**. Type your name,
+address or account number under **Also look for** to find those too. Everything found is
+listed and marked on its page, ticked; untick anything to keep (or click its mark on the
+page), then click **Redact**: only what's ticked is removed, in a new copy.
 
 When you run Paperboy from a copy of this repository, the app looks for a newer
 version on GitHub each time it opens. If there is one, a green download icon shows at

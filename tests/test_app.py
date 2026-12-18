@@ -13,7 +13,9 @@ import sys
 import types
 import typing
 from pathlib import Path
+from unittest import mock
 
+import pikepdf
 import pytest
 from mcp.types import CallToolResult, ImageContent, TextContent
 from PIL import Image
@@ -147,9 +149,10 @@ def test_file_info(api, doc, make_encrypted, tmp_path):
     info = api.file_info(str(doc))
     assert info == {"path": str(doc.resolve()), "name": "doc.pdf",
                     "size": doc.stat().st_size, "kind": "pdf", "pages": 5,
-                    "encrypted": False}
+                    "encrypted": False, "restrictions": []}
     locked = api.file_info(str(make_encrypted()))
     assert locked["encrypted"] is True and locked["pages"] is None
+    assert locked["restrictions"] is None                          # unknown until opened
     pic = tmp_path / "pic.png"
     Image.new("RGB", (10, 10)).save(pic)
     assert api.file_info(str(pic))["kind"] == "image"
@@ -158,6 +161,30 @@ def test_file_info(api, doc, make_encrypted, tmp_path):
     assert api.file_info(str(note))["kind"] == "other"
     assert "not found" in api.file_info(str(tmp_path / "missing.pdf"))["error"]
     assert api.file_info(None)["error"] == "Choose a file"
+
+
+NO_CHANGES = pikepdf.Permissions(modify_other=False, extract=False, modify_annotation=False,
+                                 modify_form=False, modify_assembly=True)
+
+
+def test_file_info_says_what_a_restricted_pdf_doesnt_allow(api, make_encrypted):
+    """An owner-only file opens without a password but is restricted; its owner
+    password lifts that. One with an open password says once it's opened."""
+    said = ["changes to its pages", "copying its text", "changes to its comments and links",
+            "filling in its form"]
+    owner_only = make_encrypted("owner.pdf", password="", owner="ownerpw", allow=NO_CHANGES)
+    assert api.file_info(str(owner_only))["restrictions"] == said
+    assert api.file_info(str(owner_only), "ownerpw")["restrictions"] == []
+    assert api.file_info(str(owner_only), "wrong")["restrictions"] == said   # opens anyway
+    both = make_encrypted("both.pdf", password="userpw", owner="ownerpw", allow=NO_CHANGES)
+    assert api.file_info(str(both))["restrictions"] is None
+    assert api.file_info(str(both), "userpw")["restrictions"] == said
+    assert api.file_info(str(both), "ownerpw")["restrictions"] == []
+    assert api.file_info(str(both), "wrong")["restrictions"] is None
+    assert api.file_info(str(both), 5)["restrictions"] is None    # not a password
+    open_all = make_encrypted("open.pdf", password="userpw", owner="ownerpw",
+                              allow=pikepdf.Permissions(modify_assembly=True))
+    assert api.file_info(str(open_all), "userpw")["restrictions"] == []
 
 
 def test_file_info_of_a_damaged_pdf(api, tmp_path, monkeypatch):
@@ -553,6 +580,7 @@ def test_only_the_apps_page_is_answered(api, doc):
     for call in (lambda: api.catalog(), lambda: api.file_info(str(doc)),
                  lambda: api.thumbnail(str(doc)), lambda: api.form_fields(str(doc)),
                  lambda: api.page_view(str(doc), 1),
+                 lambda: api.find_personal_data({"input_path": str(doc)}),
                  lambda: api.run("pdf_info", {"input_path": str(doc)}),
                  lambda: api.choose_files(), lambda: api.choose_save(),
                  lambda: api.choose_folder(), lambda: api.reveal(str(doc)),
@@ -895,3 +923,263 @@ def test_huge_pictures_get_no_preview(api, tmp_path, monkeypatch):
     pic = tmp_path / "big.png"
     Image.new("RGB", (20, 20)).save(pic)
     assert api.thumbnail(str(pic)) is None
+
+
+# --------------------------------------------------------------------------- #
+# Review personal data
+# --------------------------------------------------------------------------- #
+
+
+def _personal(path: Path, pages: int = 2) -> Path:
+    """Page 1: a name, an email address and a card number, and a line to keep; page 2
+    the name again."""
+    from reportlab.pdfgen import canvas
+    c = canvas.Canvas(str(path), pagesize=(612, 792))
+    c.setFont("Helvetica", 14)
+    c.drawString(72, 700, "Jordan Rivera")
+    c.drawString(72, 670, "Email: jordan.rivera@example.com")
+    c.drawString(72, 640, "Card: 4111 1111 1111 1111")
+    c.drawString(72, 400, "Keep this line")
+    for n in range(2, pages + 1):
+        c.showPage()
+        c.setFont("Helvetica", 14)
+        c.drawString(72, 700, f"Jordan Rivera, page {n}")
+    c.showPage()
+    c.save()
+    return path
+
+
+def _page_texts(api, path) -> list[str]:
+    from pypdf import PdfReader
+    return [p.extract_text() for p in PdfReader(str(path)).pages]
+
+
+def test_finding_personal_data_lists_it_for_the_page(api, tmp_path):
+    src = _personal(tmp_path / "me.pdf")
+    reply = api.find_personal_data({"input_path": str(src), "texts": ["Jordan Rivera"]})
+    found = reply["result"]
+    assert isinstance(found["review"], str) and len(found["review"]) > 16
+    assert [(f["kind"], f["label"], f["page"], f["text"]) for f in found["findings"]] == [
+        ("custom", "Your words", 1, "Jordan Rivera"),
+        ("email", "Email address", 1, "jordan.rivera@example.com"),
+        ("card_number", "Card number", 1, "4111 1111 1111 1111"),
+        ("custom", "Your words", 2, "Jordan Rivera")]
+    assert [f["id"] for f in found["findings"]] == [1, 2, 3, 4]
+    x0, y0, x1, y1 = found["findings"][0]["rects"][0]
+    assert 70 <= x0 < x1 <= 180 and 695 <= y0 < y1 <= 715          # where it's drawn
+    assert found["pages_without_text"] == []
+    assert api._running == 0
+
+
+def test_only_the_ticked_items_are_redacted(api, tmp_path):
+    src = _personal(tmp_path / "me.pdf")
+    search = {"input_path": str(src), "texts": ["Jordan Rivera"]}
+    found = api.find_personal_data(search)["result"]
+    out = tmp_path / "out.pdf"
+    reply = api.run("redact_sensitive_data", {**search, "output_path": str(out),
+                                              "review": {"token": found["review"],
+                                                         "approved": [2, 3, 4]}})
+    result = reply["result"]
+    assert result["status"] == "redacted" and result["found"] == 4 and result["skipped"] == 1
+    assert [a["id"] for a in result["approved"]] == [2, 3, 4]
+    assert out in api._made                                        # it may be opened
+    first, second = _page_texts(api, out)
+    assert "Jordan Rivera" in first and "Keep this line" in first   # left as it was
+    assert "jordan.rivera@example.com" not in first and "4111" not in first
+    assert "Jordan Rivera" not in second
+    assert "jordan.rivera@example.com" in _page_texts(api, src)[0]  # the original stays
+
+
+def test_nothing_ticked_writes_nothing(api, tmp_path):
+    src = _personal(tmp_path / "me.pdf")
+    found = api.find_personal_data({"input_path": str(src)})["result"]
+    out = tmp_path / "out.pdf"
+    reply = api.run("redact_sensitive_data", {"input_path": str(src), "output_path": str(out),
+                                              "review": {"token": found["review"],
+                                                         "approved": []}})
+    assert reply["result"]["status"] == "none_approved" and not out.exists()
+
+
+@pytest.mark.parametrize("review", [None, "token", {"token": 5, "approved": []},
+                                    {"token": "t", "approved": "1"},
+                                    {"token": "t", "approved": [True]},
+                                    {"token": "t", "approved": [1.0]}, {"approved": [1]}])
+def test_a_redaction_needs_a_search_first(api, tmp_path, review):
+    src = _personal(tmp_path / "me.pdf")
+    reply = api.run("redact_sensitive_data", {"input_path": str(src), "review": review})
+    assert reply == {"error": "Click Find to look for personal data first"}
+
+
+def test_a_forgotten_search_asks_to_find_again(api, tmp_path, monkeypatch):
+    monkeypatch.setattr(A, "MAX_REVIEWS", 2)
+    src = _personal(tmp_path / "me.pdf")
+    tokens = [api.find_personal_data({"input_path": str(src)})["result"]["review"]
+              for _ in range(3)]
+    assert list(api._reviews) == tokens[1:]                          # the oldest went
+    for token in (tokens[0], "unknown"):
+        reply = api.run("redact_sensitive_data", {"input_path": str(src),
+                                                  "review": {"token": token, "approved": [1]}})
+        assert reply == {"error": "Click Find to look for personal data again"}
+
+
+@pytest.mark.parametrize("change", [{"kinds": ["email"]}, {"texts": ["Keep"]},
+                                    {"pages": "1"}, {"input_path": "other.pdf"}])
+def test_a_search_that_changed_isnt_used(api, tmp_path, change):
+    src = _personal(tmp_path / "me.pdf")
+    _personal(tmp_path / "other.pdf")
+    found = api.find_personal_data({"input_path": str(src)})["result"]
+    args = {"input_path": str(src), **change}
+    if "input_path" in change:
+        args["input_path"] = str(tmp_path / change["input_path"])
+    reply = api.run("redact_sensitive_data",
+                    {**args, "review": {"token": found["review"], "approved": [1]}})
+    assert "changed after the search" in reply["error"]
+
+
+def test_the_same_search_written_differently_is_the_same(api, tmp_path):
+    """Empty pages and texts are no pages and texts, and a path is the file it names."""
+    src = _personal(tmp_path / "me.pdf")
+    found = api.find_personal_data({"input_path": str(src), "pages": ""})["result"]
+    reply = api.run("redact_sensitive_data", {
+        "input_path": str(tmp_path / "." / "me.pdf"), "texts": None,
+        "output_path": str(tmp_path / "out.pdf"),
+        "review": {"token": found["review"], "approved": [1]}})
+    assert reply["result"]["status"] == "redacted"
+
+
+def test_a_file_changed_after_the_search_isnt_redacted(api, tmp_path):
+    src = _personal(tmp_path / "me.pdf")
+    found = api.find_personal_data({"input_path": str(src)})["result"]
+    _personal(src, pages=3)                                         # changed meanwhile
+    out = tmp_path / "out.pdf"
+    reply = api.run("redact_sensitive_data", {"input_path": str(src), "output_path": str(out),
+                                              "review": {"token": found["review"],
+                                                         "approved": [1]}})
+    assert "changed after it was reviewed" in reply["error"] and not out.exists()
+
+
+def test_a_bad_redaction_argument_is_named(api, tmp_path):
+    src = _personal(tmp_path / "me.pdf")
+    found = api.find_personal_data({"input_path": str(src)})["result"]
+    reply = api.run("redact_sensitive_data", {"input_path": str(src), "kinds": ["nope"],
+                                              "review": {"token": found["review"],
+                                                         "approved": [1]}})
+    assert reply["error"].startswith("Check the form") and "kinds" in reply["error"]
+
+
+@pytest.mark.parametrize("args, said", [
+    ({"kinds": ["nope"]}, "Check the form"),
+    ({"texts": ["x"] * 51}, "Check the form"),
+    ({"input_path": 5}, "Check the form"),
+    ({"input_path": "missing.pdf"}, "missing.pdf"),
+])
+def test_a_search_that_cant_run_says_why(api, tmp_path, args, said):
+    src = _personal(tmp_path / "me.pdf")
+    if args.get("input_path") == "missing.pdf":
+        args = {"input_path": str(tmp_path / "missing.pdf")}
+    reply = api.find_personal_data({"input_path": str(src), **args})
+    assert said in reply["error"] and not api._reviews and api._running == 0
+
+
+def test_a_search_that_fails_unexpectedly(api, tmp_path, monkeypatch, caplog):
+    from paperboy.engine import sensitive
+    src = _personal(tmp_path / "me.pdf")
+    monkeypatch.setattr(sensitive, "detect", mock.Mock(side_effect=RuntimeError("boom")))
+    reply = api.find_personal_data({"input_path": str(src)})
+    assert reply == {"error": "Paperboy couldn't look for personal data in this PDF"}
+    assert "boom" not in reply["error"] and api._running == 0
+
+
+def test_a_search_isnt_run_while_updating_or_without_arguments(api, tmp_path):
+    assert api.find_personal_data("nope") == {"error": "Check the form"}
+    api._updating = True
+    src = _personal(tmp_path / "me.pdf")
+    assert api.find_personal_data({"input_path": str(src)}) == {"error": A.UPDATED}
+    assert api._running == 0
+
+
+def test_the_search_looks_for_the_kinds_the_tool_takes():
+    hints = typing.get_type_hints(A._search, include_extras=True)
+    assert _literals(hints["kinds"]) == set(typing.get_args(server.SensitiveKindInput))
+    assert {v for v, _ in C.SENSITIVE} == set(typing.get_args(server.SensitiveKindInput))
+
+
+def test_a_search_redacts_once(api, tmp_path):
+    src = _personal(tmp_path / "me.pdf")
+    found = api.find_personal_data({"input_path": str(src)})["result"]
+    review = {"token": found["review"], "approved": [1]}
+    first = api.run("redact_sensitive_data", {"input_path": str(src), "review": review,
+                                              "output_path": str(tmp_path / "one.pdf")})
+    assert first["result"]["status"] == "redacted" and not api._reviews
+    again = api.run("redact_sensitive_data", {"input_path": str(src), "review": review,
+                                              "output_path": str(tmp_path / "two.pdf")})
+    assert again == {"error": "Click Find to look for personal data again"}
+    assert not (tmp_path / "two.pdf").exists()
+
+
+def test_a_search_that_redacted_nothing_can_be_used_again(api, tmp_path):
+    src = _personal(tmp_path / "me.pdf")
+    found = api.find_personal_data({"input_path": str(src)})["result"]
+    none = api.run("redact_sensitive_data", {"input_path": str(src),
+                                             "review": {"token": found["review"], "approved": []}})
+    assert none["result"]["status"] == "none_approved" and found["review"] in api._reviews
+
+
+def test_a_search_expires(api, tmp_path, monkeypatch):
+    src = _personal(tmp_path / "me.pdf")
+    found = api.find_personal_data({"input_path": str(src)})["result"]
+    later = A.time.monotonic() + A.REVIEW_LIFETIME_S + 1
+    monkeypatch.setattr(A.time, "monotonic", lambda: later)
+    review = {"token": found["review"], "approved": [1]}
+    reply = api.run("redact_sensitive_data", {"input_path": str(src), "review": review})
+    assert reply == {"error": "Click Find to look for personal data again"} and not api._reviews
+
+
+def test_more_approvals_than_findings_are_refused(api, tmp_path):
+    src = _personal(tmp_path / "me.pdf")
+    found = api.find_personal_data({"input_path": str(src)})["result"]
+    n = len(found["findings"])
+    reply = api.run("redact_sensitive_data", {
+        "input_path": str(src), "review": {"token": found["review"],
+                                           "approved": list(range(1, n + 2))}})
+    assert reply == {"error": "Click Find to look for personal data again"}
+
+
+def test_the_kinds_may_come_in_any_order(api, tmp_path):
+    src = _personal(tmp_path / "me.pdf")
+    found = api.find_personal_data({"input_path": str(src),
+                                    "kinds": ["email", "card_number"]})["result"]
+    reply = api.run("redact_sensitive_data", {
+        "input_path": str(src), "kinds": ["card_number", "email", "email"],
+        "output_path": str(tmp_path / "out.pdf"),
+        "review": {"token": found["review"], "approved": [1]}})
+    assert reply["result"]["status"] == "redacted"
+
+
+@pytest.mark.parametrize("fails", ["refused", "raises"])
+def test_the_review_is_unset_after_a_redaction(api, tmp_path, monkeypatch, fails):
+    src = _personal(tmp_path / "me.pdf")
+    found = api.find_personal_data({"input_path": str(src)})["result"]
+    if fails == "raises":
+        monkeypatch.setattr(A, "_checked", lambda tool: mock.Mock(side_effect=RuntimeError("x")))
+    args = {"input_path": str(src), "review": {"token": found["review"], "approved": [1]}}
+    if fails == "refused":                                          # it's there already
+        args["output_path"] = str(_personal(tmp_path / "taken.pdf"))
+    reply = api.run("redact_sensitive_data", args)
+    assert "error" in reply and server._REVIEWED.get() is None
+    assert found["review"] in api._reviews                          # still there to retry
+
+
+def test_text_off_the_visible_page_is_found_and_redacted(api, tmp_path):
+    import pikepdf
+    src = _personal(tmp_path / "me.pdf")
+    with pikepdf.open(src, allow_overwriting_input=True) as pdf:
+        pdf.pages[0].obj.CropBox = pikepdf.Array([0, 0, 612, 650])   # the name is above it
+        pdf.save(src)
+    found = api.find_personal_data({"input_path": str(src), "texts": ["Jordan Rivera"]})["result"]
+    assert found["findings"][0]["text"] == "Jordan Rivera" and found["findings"][0]["page"] == 1
+    out = tmp_path / "out.pdf"
+    api.run("redact_sensitive_data", {"input_path": str(src), "texts": ["Jordan Rivera"],
+                                      "output_path": str(out),
+                                      "review": {"token": found["review"], "approved": [1]}})
+    assert "Jordan Rivera" not in _page_texts(api, out)[0]

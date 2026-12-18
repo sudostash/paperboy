@@ -149,10 +149,25 @@
     const card = h("li", { class: "file" }, extra.before || null, thumb,
       h("div", { class: "meta" },
         h("div", { class: "name", title: info.path, text: info.name || basename(info.path) }),
-        h("div", { class: `detail${info.error ? " bad" : ""}`, text: details.join(" · ") })),
+        h("div", { class: `detail${info.error ? " bad" : ""}`, text: details.join(" · ") }),
+        restrictedNote(info)),
       extra.after || null);
     if (!info.error && !info.pending) loadThumb(thumb, info, null);
     return card;
+  }
+
+  // What a PDF's permissions stop the tools doing (file_info's "restrictions"), said as
+  // soon as it's chosen, with the ways round it, rather than when a tool refuses it.
+  function restrictedNote(info) {
+    const r = info.restrictions;
+    if (info.error || !Array.isArray(r) || !r.length) return null;
+    const list = r.length === 1 ? r[0] : `${r.slice(0, -1).join(", ")} or ${r[r.length - 1]}`;
+    return h("div", { class: "restricted", role: "note" },
+      h("strong", { text: "This PDF is restricted. " }),
+      `Whoever made it doesn't allow ${list}, so tools that do that will refuse it. ` +
+      "If you know its owner password, type it in the password box. If it's your own " +
+      "document (a statement, say), open it in Preview, choose File → Print, then PDF → " +
+      "Save as PDF, and use that copy.");
   }
 
   // Previews are made a few at a time, and each once: a list redrawn reuses them.
@@ -232,6 +247,18 @@
       refreshThumb: (password) => {
         const box = zone.querySelector(".thumb");
         if (box && info) loadThumb(box, info, password);
+      },
+      async recheck(password) {
+        // The password typed may be the owner's, which lifts the restrictions.
+        const was = info;
+        if (!was || was.error || was.pending || was.kind !== "pdf" || !was.encrypted) return;
+        const got = await api.file_info(was.path, password || null).catch(() => null);
+        if (info !== was || !got || got.error) return;   // another file was chosen meanwhile
+        info = { ...was, restrictions: got.restrictions };
+        const thumb = zone.querySelector(".thumb");
+        render();
+        const box = zone.querySelector(".thumb");
+        if (thumb && box) box.replaceWith(thumb);      // keep the preview already made
       },
     };
   }
@@ -498,6 +525,7 @@
       linked.changed(update);
       input.addEventListener("change", () => {
         if (linked.refreshThumb) linked.refreshThumb(input.value);
+        if (linked.recheck) linked.recheck(input.value);
       });
     }
     update();
@@ -685,16 +713,13 @@
              } };
   }
 
-  // Boxes drawn on a PDF's pages (Redact's areas). The pages are shown one under another,
-  // to scroll through; each is a picture with "place", which takes a point of it
-  // (fractions across and down) to the page's own coordinates. A box is kept as
-  // fractions, with its page's place, and sent as a rect.
-  const MIN_BOX = 0.004;          // smaller than this (a click) isn't a box
+  // A PDF's pages, one under another, to scroll through: each is shown when it's
+  // scrolled near, as a picture with "place", which takes a point of it (fractions
+  // across and down) to the page's own coordinates. *paint(n, slot, view)* draws what a
+  // widget puts on page n; *setUp(n, frame)* readies a page's frame for it.
   const LETTER = 612 / 792;       // a page's shape (width / height) until one is shown
 
-  function areasWidget(field, linked, password) {
-    const box = h("div", { class: "areas" });
-    const shell = fieldShell(field, box, null);
+  function pageView(password, { paint, setUp, label }) {
     let file = null;                  // the PDF shown: {path, pages}
     let gen = 0;                      // the file or password changed: older replies are dropped
     let views = new Map();            // page → page_view reply, for this file and password
@@ -703,58 +728,14 @@
     let watch = null;                 // shows the pages scrolled near
     let shape = LETTER;               // the last page shown's, for the pages not yet shown
     let current = 1;                  // the page in the middle of the view
-    const drawn = new Map();          // page → {place, boxes: [[u0, v0, u1, v1]]}
 
     const where = h("span", { class: "area-where", "aria-live": "polite" });
-    const count = h("span", { class: "area-count", "aria-live": "polite" });
-    const clear = h("button", { type: "button", class: "btn small", text: "Clear all",
-                                onclick: () => { drawn.clear(); slots.forEach((_, i) => paint(i + 1)); } });
-    const bar = h("div", { class: "area-bar" }, where, count, clear);
     const pane = h("div", { class: "pageview", tabindex: "0", role: "region",
-                            "aria-label": "The PDF's pages: scroll to move between them" });
+                            "aria-label": label || "The PDF's pages: scroll to move between them" });
 
-    const boxes = (n) => (drawn.get(n) ? drawn.get(n).boxes.length : 0);
-    const plural = (n, word) => `${n} ${word}${n === 1 ? "" : word.endsWith("x") ? "es" : "s"}`;
-
-    function summary() {
-      // How many boxes, and on which pages: each a button that scrolls to its page.
-      const pages = [...drawn.keys()].filter((k) => boxes(k)).sort((a, b) => a - b);
-      const n = pages.reduce((sum, k) => sum + boxes(k), 0);
-      count.replaceChildren();
-      if (n) {
-        count.append(`${plural(n, "box")} on page${pages.length === 1 ? "" : "s"} `);
-        pages.forEach((k, i) => {
-          if (i) count.append(", ");
-          count.append(h("button", { type: "button", class: "linkish", text: String(k),
-                                     "aria-label": `Go to page ${k}`, onclick: () => go(k) }));
-        });
-      }
-      clear.hidden = !n;
-    }
-
-    function paint(n) {
-      // Page n's boxes, each with a button that removes it, and its label.
+    function repaint(n) {
       const slot = slots[n - 1];
-      if (!slot) return summary();
-      slot.frame.querySelectorAll(".area").forEach((el) => el.remove());
-      const mine = drawn.get(n);
-      (mine ? mine.boxes : []).forEach((b, i) => {
-        const el = h("div", { class: "area" },
-          h("button", { type: "button", class: "area-remove", text: "✕",
-                        "aria-label": `Remove box ${i + 1} on page ${n}`, title: "Remove",
-                        onpointerdown: (e) => e.stopPropagation(),
-                        onclick: () => { mine.boxes.splice(i, 1); paint(n); } }));
-        place(el, b);
-        slot.frame.append(el);
-      });
-      const k = boxes(n);
-      slot.label.textContent = k ? `Page ${n} · ${plural(k, "box")}` : `Page ${n}`;
-      summary();
-    }
-
-    function place(el, [u0, v0, u1, v1]) {
-      Object.assign(el.style, { left: `${u0 * 100}%`, top: `${v0 * 100}%`,
-                                width: `${(u1 - u0) * 100}%`, height: `${(v1 - v0) * 100}%` });
+      if (slot) paint(n, slot, views.get(n));
     }
 
     function steady(change) {
@@ -768,6 +749,7 @@
     function go(n) {
       const slot = slots[n - 1];
       if (slot) pane.scrollTop = slot.el.offsetTop;
+      else current = n;               // not laid out yet (a locked PDF): go there once it is
       spot();
     }
 
@@ -826,46 +808,7 @@
         slot.frame.classList.remove("waiting");
         slot.frame.replaceChildren(h("img", { src: view.image, alt: `Page ${n}`, draggable: "false" }));
       });
-      paint(n);
-    }
-
-    function at(frame, e) {
-      const r = frame.querySelector("img").getBoundingClientRect();
-      return [Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)),
-              Math.min(1, Math.max(0, (e.clientY - r.top) / r.height))];
-    }
-
-    function drawOn(n, frame) {
-      frame.addEventListener("pointerdown", (e) => {
-        const view = views.get(n);
-        if (e.button !== 0 || !view || view.error || !frame.querySelector("img")) return;
-        e.preventDefault();
-        const mine = gen, start = at(frame, e);
-        const el = h("div", { class: "area drawing" });
-        frame.append(el);
-        frame.setPointerCapture(e.pointerId);
-        const rect = (end) => [Math.min(start[0], end[0]), Math.min(start[1], end[1]),
-                               Math.max(start[0], end[0]), Math.max(start[1], end[1])];
-        let last = start;
-        const move = (ev) => { last = at(frame, ev); place(el, rect(last)); };
-        const up = (ev) => {
-          frame.removeEventListener("pointermove", move);
-          frame.removeEventListener("pointerup", up);
-          frame.removeEventListener("pointercancel", up);
-          el.remove();
-          if (mine !== gen) return;      // the file or password changed while drawing
-          // A box stays on the page it was started on, cut at its edge.
-          const b = rect(ev.type === "pointercancel" ? last : at(frame, ev));
-          if (b[2] - b[0] < MIN_BOX || b[3] - b[1] < MIN_BOX) return;
-          if (!drawn.has(n)) drawn.set(n, { place: view.place, boxes: [] });
-          drawn.get(n).boxes.push(b);
-          paint(n);
-        };
-        place(el, rect(start));
-        frame.addEventListener("pointermove", move);
-        frame.addEventListener("pointerup", up);
-        frame.addEventListener("pointercancel", up);
-      });
+      repaint(n);
     }
 
     function lay(pages) {
@@ -875,7 +818,7 @@
         const label = h("div", { class: "pagelabel", text: `Page ${n}` });
         const frame = h("div", { class: "pageframe waiting" });
         frame.style.aspectRatio = String(shape);
-        drawOn(n, frame);
+        if (setUp) setUp(n, frame);
         const el = h("section", { class: "pageslot", "data-page": n }, label, frame);
         slots.push({ el, frame, label });
       }
@@ -884,7 +827,7 @@
         seen.forEach((s) => { if (s.isIntersecting) want(Number(s.target.dataset.page)); });
       }, { root: pane, rootMargin: "100% 0px" });
       slots.forEach((s) => watch.observe(s.el));
-      slots.forEach((_, i) => paint(i + 1));
+      slots.forEach((_, i) => repaint(i + 1));
       views.forEach((view, n) => show(n, view));
       go(Math.min(current, pages));
     }
@@ -906,35 +849,157 @@
       lay(file.pages);
     }
 
+    return {
+      pane, where, go, repaint,
+      view: (n) => views.get(n),
+      generation: () => gen,
+      pages: () => slots.length,
+      file: () => file,
+      show(f) {
+        // Show the PDF *f* ({path, pages}), or nothing.
+        current = 1;
+        shape = LETTER;
+        file = f;
+        where.textContent = "";
+        if (!file) { gen++; if (watch) watch.disconnect(); return; }
+        open();
+      },
+      reopen() { if (file) open(); },   // the password changed: the pages are the same
+      repaintAll() { slots.forEach((_, i) => repaint(i + 1)); },
+    };
+  }
+
+  // Where a rect of a page ([x0, y0, x1, y1] in its own coordinates) is on its picture,
+  // as fractions [u0, v0, u1, v1]: *place*, turned around.
+  function onPicture([a, b, c, d, e, f], [x0, y0, x1, y1]) {
+    const det = a * d - b * c;
+    const uv = ([x, y]) => [(d * (x - e) - c * (y - f)) / det, (a * (y - f) - b * (x - e)) / det];
+    const p = [uv([x0, y0]), uv([x1, y1])];
+    return [Math.min(p[0][0], p[1][0]), Math.min(p[0][1], p[1][1]),
+            Math.max(p[0][0], p[1][0]), Math.max(p[0][1], p[1][1])];
+  }
+
+  function placeBox(el, [u0, v0, u1, v1]) {
+    Object.assign(el.style, { left: `${u0 * 100}%`, top: `${v0 * 100}%`,
+                              width: `${(u1 - u0) * 100}%`, height: `${(v1 - v0) * 100}%` });
+  }
+
+  const plural = (n, word) => `${n} ${word}${n === 1 ? "" : word.endsWith("x") ? "es" : "s"}`;
+
+  // Boxes drawn on a PDF's pages (Redact's areas). A box is kept as fractions of its
+  // page's picture, with the page's place, and sent as a rect.
+  const MIN_BOX = 0.004;          // smaller than this (a click) isn't a box
+
+  function areasWidget(field, linked, password) {
+    const box = h("div", { class: "areas" });
+    const shell = fieldShell(field, box, null);
+    const drawn = new Map();          // page → {place, boxes: [[u0, v0, u1, v1]]}
+    const count = h("span", { class: "area-count", "aria-live": "polite" });
+    const clear = h("button", { type: "button", class: "btn small", text: "Clear all",
+                                onclick: () => { drawn.clear(); pages.repaintAll(); summary(); } });
+
+    const boxes = (n) => (drawn.get(n) ? drawn.get(n).boxes.length : 0);
+
+    function summary() {
+      // How many boxes, and on which pages: each a button that scrolls to its page.
+      const shown = [...drawn.keys()].filter((k) => boxes(k)).sort((a, b) => a - b);
+      const n = shown.reduce((sum, k) => sum + boxes(k), 0);
+      count.replaceChildren();
+      if (n) {
+        count.append(`${plural(n, "box")} on page${shown.length === 1 ? "" : "s"} `);
+        shown.forEach((k, i) => {
+          if (i) count.append(", ");
+          count.append(h("button", { type: "button", class: "linkish", text: String(k),
+                                     "aria-label": `Go to page ${k}`, onclick: () => pages.go(k) }));
+        });
+      }
+      clear.hidden = !n;
+    }
+
+    function paint(n, slot) {
+      // Page n's boxes, each with a button that removes it, and its label.
+      slot.frame.querySelectorAll(".area").forEach((el) => el.remove());
+      const mine = drawn.get(n);
+      (mine ? mine.boxes : []).forEach((b, i) => {
+        const el = h("div", { class: "area" },
+          h("button", { type: "button", class: "area-remove", text: "✕",
+                        "aria-label": `Remove box ${i + 1} on page ${n}`, title: "Remove",
+                        onpointerdown: (e) => e.stopPropagation(),
+                        onclick: () => { mine.boxes.splice(i, 1); pages.repaint(n); } }));
+        placeBox(el, b);
+        slot.frame.append(el);
+      });
+      const k = boxes(n);
+      slot.label.textContent = k ? `Page ${n} · ${plural(k, "box")}` : `Page ${n}`;
+      summary();
+    }
+
+    function at(frame, e) {
+      const r = frame.querySelector("img").getBoundingClientRect();
+      return [Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)),
+              Math.min(1, Math.max(0, (e.clientY - r.top) / r.height))];
+    }
+
+    function drawOn(n, frame) {
+      frame.addEventListener("pointerdown", (e) => {
+        const view = pages.view(n);
+        if (e.button !== 0 || !view || view.error || !frame.querySelector("img")) return;
+        e.preventDefault();
+        const mine = pages.generation(), start = at(frame, e);
+        const el = h("div", { class: "area drawing" });
+        frame.append(el);
+        frame.setPointerCapture(e.pointerId);
+        const rect = (end) => [Math.min(start[0], end[0]), Math.min(start[1], end[1]),
+                               Math.max(start[0], end[0]), Math.max(start[1], end[1])];
+        let last = start;
+        const move = (ev) => { last = at(frame, ev); placeBox(el, rect(last)); };
+        const up = (ev) => {
+          frame.removeEventListener("pointermove", move);
+          frame.removeEventListener("pointerup", up);
+          frame.removeEventListener("pointercancel", up);
+          el.remove();
+          if (mine !== pages.generation()) return;   // the file or password changed while drawing
+          // A box stays on the page it was started on, cut at its edge.
+          const b = rect(ev.type === "pointercancel" ? last : at(frame, ev));
+          if (b[2] - b[0] < MIN_BOX || b[3] - b[1] < MIN_BOX) return;
+          if (!drawn.has(n)) drawn.set(n, { place: view.place, boxes: [] });
+          drawn.get(n).boxes.push(b);
+          pages.repaint(n);
+        };
+        placeBox(el, rect(start));
+        frame.addEventListener("pointermove", move);
+        frame.addEventListener("pointerup", up);
+        frame.addEventListener("pointercancel", up);
+      });
+    }
+
+    const pages = pageView(password, { paint, setUp: drawOn });
+    const bar = h("div", { class: "area-bar" }, pages.where, count, clear);
+
     function load() {
       const f = linked.files()[0];
       drawn.clear();
-      current = 1;
-      shape = LETTER;
-      file = f && f.kind === "pdf" ? { path: f.path, pages: f.pages } : null;
+      const file = f && f.kind === "pdf" ? { path: f.path, pages: f.pages } : null;
       if (!file) {
-        gen++;
-        if (watch) watch.disconnect();
+        pages.show(null);
         box.replaceChildren(h("p", { class: "muted", text: "Choose a PDF to see its pages here." }));
         return;
       }
-      where.textContent = "";
       summary();
       box.replaceChildren(h("p", { class: "help area-how",
         text: "Scroll through the pages and drag a box over anything: it's removed from the file, " +
               "not just covered. Cover whole words (a box can start in the gap before one): a box " +
               "that cuts through letters turns its page " +
-              "into a picture, whose text can't be selected." }), bar, pane);
-      open();
+              "into a picture, whose text can't be selected." }), bar, pages.pane);
+      pages.show(file);               // once on the screen, where the pages can be measured
     }
     linked.changed(load);
-    if (password) password.input.addEventListener("change", () => {
-      if (file) open();               // the boxes stay: the pages are the same
-    });
+    if (password) password.input.addEventListener("change", () => pages.reopen());
     load();
 
     return { field, el: shell.el, error: shell.error,
              get() {
+               const file = pages.file();
                if (drawn.size && (!file || linked.get() !== file.path)) {
                  throw new Error("The PDF changed after the boxes were drawn; draw them again");
                }
@@ -950,6 +1015,166 @@
                  }
                });
                return out.length ? out : undefined;
+             } };
+  }
+
+  // Review personal data's search and its results: Find asks Python to look (with the
+  // screen's kinds, texts and pages), then each item found is listed, ticked, and shown
+  // where it is on its page; clicking either unticks it. Sent: the search's token and
+  // the ids left ticked (Python keeps what was found, see api.py).
+  function findingsWidget(field, linked, password, built) {
+    const box = h("div", { class: "findings" });
+    const shell = fieldShell(field, box, null);
+    const asked = ["kinds", "texts", "pages"].map((n) => built.find((w) => w.field.name === n))
+      .filter(Boolean);
+    let search = null;                // {token, path, findings, ticked: Set of ids}
+    let looking = 0;                  // only the latest search counts
+
+    const status = h("p", { class: "find-status", role: "status" });
+    const find = h("button", { type: "button", class: "btn", text: "Find personal data", onclick: look });
+    const all = h("button", { type: "button", class: "btn small", text: "Tick all",
+                              onclick: () => tickAll(true) });
+    const none = h("button", { type: "button", class: "btn small", text: "Untick all",
+                               onclick: () => tickAll(false) });
+    const list = h("ul", { class: "found-list" });
+    const tools = h("div", { class: "found-tools" }, all, none);
+
+    function paint(n, slot, view) {
+      slot.frame.querySelectorAll(".found").forEach((el) => el.remove());
+      const here = search ? search.findings.filter((f) => f.page === n) : [];
+      if (!view || view.error) return;
+      for (const f of here) {
+        for (const r of f.rects) {
+          const el = h("button", { type: "button", class: "found", "data-id": f.id,
+                                   "aria-pressed": search.ticked.has(f.id) ? "true" : "false",
+                                   "aria-label": `${f.label}: ${f.text}`, title: f.text,
+                                   onclick: () => tick(f.id, !search.ticked.has(f.id)) });
+          placeBox(el, onPicture(view.place, r));
+          slot.frame.append(el);
+        }
+      }
+      const k = here.length;
+      slot.label.textContent = k ? `Page ${n} · ${plural(k, "item")}` : `Page ${n}`;
+    }
+    const pages = pageView(password, { paint, label: "The PDF's pages, with what was found marked" });
+
+    function counted() {
+      if (!search) return;
+      const n = search.findings.length, k = search.ticked.size;
+      tools.hidden = !n;
+      status.className = "find-status";
+      const w = search.without;
+      const scans = !w.length ? ""
+        : w.length === 1 ? ` Page ${w[0]} has no text to search (a scan): make its text searchable first.`
+        : ` Pages ${w.join(", ")} have no text to search (scans): make their text searchable first.`;
+      status.textContent = (!n ? "Nothing was found." + (w.length ? "" : " Add names, addresses or " +
+                                 "account numbers under \"Also look for\" to find those too.")
+                               : `${plural(n, "item")} found; ${k} to be removed.`) + scans;
+    }
+
+    function tick(id, on) {
+      if (on) search.ticked.add(id); else search.ticked.delete(id);
+      const input = list.querySelector(`input[data-id="${id}"]`);
+      if (input) input.checked = on;
+      const f = search.findings.find((x) => x.id === id);
+      if (f) pages.repaint(f.page);
+      counted();
+    }
+
+    function tickAll(on) {
+      search.findings.forEach((f) => { if (on) search.ticked.add(f.id); else search.ticked.delete(f.id); });
+      list.querySelectorAll("input").forEach((i) => { i.checked = on; });
+      pages.repaintAll();
+      counted();
+    }
+
+    function listed() {
+      list.replaceChildren(...search.findings.map((f) => {
+        const boxId = id("found");
+        const input = h("input", { type: "checkbox", id: boxId, "data-id": f.id,
+                                   onchange: () => tick(f.id, input.checked) });
+        input.checked = search.ticked.has(f.id);
+        return h("li", {},
+          h("label", { class: "check", for: boxId }, input,
+            h("span", { class: "found-text", text: f.text }),
+            h("span", { class: "muted", text: ` · ${f.label}` })),
+          h("button", { type: "button", class: "linkish", text: `page ${f.page}`,
+                        "aria-label": `Show it on page ${f.page}`, onclick: () => pages.go(f.page) }));
+      }));
+    }
+
+    function forget(why) {
+      // What was found no longer holds (another file, password or search): find again.
+      looking++;
+      search = null;
+      list.replaceChildren();
+      tools.hidden = true;
+      status.className = "find-status";
+      status.textContent = why || "";
+      find.disabled = false;
+      pages.repaintAll();
+    }
+
+    async function look() {
+      const f = linked.files()[0];
+      if (!f) { status.className = "find-status error"; status.textContent = "Choose a PDF first."; return; }
+      const args = { input_path: f.path, password: password && password.get() || null };
+      for (const w of asked) {
+        let v;
+        try { v = w.get(); } catch (e) { w.error(e.message); return; }
+        w.error(null);
+        if (v !== undefined) args[w.field.name] = v;
+      }
+      forget("Looking through the pages…");
+      const mine = looking;
+      find.disabled = true;
+      const reply = await api.find_personal_data(args)
+        .catch(() => ({ error: "Paperboy couldn't look for personal data in this PDF" }));
+      if (mine !== looking) return;
+      find.disabled = false;
+      find.textContent = "Find again";
+      if (reply.error) { status.className = "find-status error"; status.textContent = reply.error; return; }
+      const r = reply.result;
+      search = { token: r.review, path: f.path, findings: r.findings,
+                 ticked: new Set(r.findings.map((x) => x.id)), without: r.pages_without_text || [] };
+      listed();
+      counted();
+      pages.repaintAll();
+      if (r.findings.length) pages.go(r.findings[0].page);
+    }
+
+    function load() {
+      const f = linked.files()[0];
+      const file = f && f.kind === "pdf" ? { path: f.path, pages: f.pages } : null;
+      forget();
+      find.textContent = "Find personal data";
+      if (!file) {
+        pages.show(null);
+        box.replaceChildren(h("p", { class: "muted", text: "Choose a PDF, then look for personal data in it." }));
+        return;
+      }
+      box.replaceChildren(h("div", { class: "find-bar" }, find, status), tools, list,
+                          h("div", { class: "area-bar" }, pages.where), pages.pane);
+      pages.show(file);               // once on the screen, where the pages can be measured
+    }
+    linked.changed(load);
+    // Also while a search runs: forget() drops its reply.
+    if (password) password.input.addEventListener("change", () => {
+      pages.reopen();
+      if (search || find.disabled) forget("The password changed: find again.");
+    });
+    for (const w of asked) {
+      const stale = () => { if (search || find.disabled) forget("What to look for changed: find again."); };
+      w.el.addEventListener("input", stale);
+      w.el.addEventListener("change", stale);
+    }
+    load();
+
+    return { field, el: shell.el, error: shell.error,
+             get() {
+               if (!search) throw new Error("Click Find personal data first, then choose what to remove");
+               if (linked.get() !== search.path) throw new Error("The PDF changed after the search: find again");
+               return { token: search.token, approved: [...search.ticked].sort((a, b) => a - b) };
              } };
   }
 
@@ -975,6 +1200,9 @@
                                               built.find((w) => w.field.name === "password"));
       case "areas": return areasWidget(field, linked,
                                        built.find((w) => w.field.kind === "password" && w.field.of === field.of) || password);
+      case "findings": return findingsWidget(field, linked,
+                                             built.find((w) => w.field.kind === "password" && w.field.of === field.of) || password,
+                                             built);
       case "formvalues": return formValuesWidget(field, linked,
                                                  built.find((w) => w.field.kind === "password" && w.field.of === field.of) || password);
       default: throw new Error(`Unknown field kind ${field.kind}`);
@@ -988,7 +1216,7 @@
     if (!screen) return;
     const widgets = [];
     // Passwords go after the files they open, but are built first where a field reads them.
-    const reads = (f) => ["formvalues", "metadata", "areas"].includes(f.kind);
+    const reads = (f) => ["formvalues", "metadata", "areas", "findings"].includes(f.kind);
     const order = screen.fields.slice().sort((a, b) => reads(a) - reads(b));
     for (const f of order) widgets.push(buildWidget(f, screen, widgets));
     widgets.sort((a, b) => screen.fields.indexOf(a.field) - screen.fields.indexOf(b.field));
@@ -1088,14 +1316,21 @@
     if (result === null || typeof result !== "object") {
       return h("div", { class: "callout good" }, h("h2", { text: "Done" }), h("div", { text: String(result) }));
     }
+    const searched = ["pages_searched", "match_count", "matches", "matches_truncated", "pages_without_text"];
+    if (screen.tool === "redact_sensitive_data" && result.redaction && typeof result.redaction === "object") {
+      // The redaction was of the items found, not a search of its own: its search's figures
+      // (and the file, said above) say nothing.
+      const redaction = Object.fromEntries(Object.entries(result.redaction)
+        .filter(([k]) => !searched.includes(k) && k !== "output"));
+      result = { ...result, redaction };
+    }
     const head = [];
     if (typeof result.output === "string") head.push(h("div", {}, "Saved as:"), savedRow(result.output, false));
     if (typeof result.output_dir === "string") head.push(h("div", {}, "Saved in:"), savedRow(result.output_dir, true));
     const skip = new Set(["output", "output_dir", "path", "pictures"]);
     if (screen.tool === "redact_pdf" && result.pages_searched === 0) {
       // Only boxes were drawn: nothing was searched, so the search's figures say nothing.
-      ["pages_searched", "match_count", "matches", "matches_truncated", "pages_without_text"]
-        .forEach((k) => skip.add(k));
+      searched.forEach((k) => skip.add(k));
     }
     const body = details(result, skip);
     const pics = Array.isArray(result.pictures) && result.pictures.length

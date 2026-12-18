@@ -263,3 +263,46 @@ def test_inherit_protection_never_reopens_the_file(locked, monkeypatch):
     with pikepdf.open(locked, password="ownerpw") as pdf:
         monkeypatch.setattr(pikepdf, "open", lambda *a, **k: pytest.fail("reopened"))
         assert inherit_protection(pdf, "ownerpw").encryption
+
+
+FLAGS = ("modify_other", "extract", "modify_assembly", "modify_annotation", "modify_form")
+
+
+@pytest.mark.parametrize("allowed", [dict(zip(FLAGS, bits, strict=True)) for bits in
+                                     __import__("itertools").product((True, False), repeat=5)],
+                         ids=lambda a: "-".join(k for k, v in a.items() if not v) or "none")
+def test_restrictions_say_what_the_checks_refuse(make_pdf, tmp_path, allowed):
+    """Each restriction named is one a tool's permission check refuses, and only those."""
+    from paperboy.engine import base
+    plain = make_pdf("plain.pdf", 1)
+    out = tmp_path / "restricted.pdf"
+    with pikepdf.open(plain) as pdf:
+        pdf.save(out, encryption=pikepdf.Encryption(
+            user="", owner="ownerpw", R=6, allow=pikepdf.Permissions(**allowed)))
+
+    def refuses(check, *args):
+        try:
+            check(pdf, *args)
+        except PdfUserError:
+            return True
+        return False
+    with pikepdf.open(out) as pdf:                                  # no password: restricted
+        said = base.restrictions(pdf)
+        assert ("changes to its pages" in said) == refuses(base.require_modify_permission)
+        assert ("copying its text" in said) == refuses(base.require_copy_permission, "x")
+        assert ("adding, removing, reordering or rotating pages" in said) == \
+            refuses(base.require_assembly_permission, "x")
+        assert ("changes to its comments and links" in said) == \
+            refuses(base.require_annotation_permission, "x")
+        # fill_form's own check (engine/forms.py): either permission lets a form be filled.
+        assert ("filling in its form" in said) == \
+            (not allowed["modify_form"] and not allowed["modify_annotation"])
+        assert len(said) == len(set(said))
+    with pikepdf.open(out, password="ownerpw") as pdf:              # the owner: nothing
+        assert base.restrictions(pdf) == []
+
+
+def test_an_unencrypted_pdf_has_no_restrictions(doc):
+    from paperboy.engine import base
+    with pikepdf.open(doc) as pdf:
+        assert base.restrictions(pdf) == []

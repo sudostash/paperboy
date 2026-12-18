@@ -225,6 +225,11 @@ details.more summary { cursor: pointer; color: var(--accent); font-weight: 600; 
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 2.4s; } }
 .callout { border-radius: var(--radius); padding: 14px 16px; }
+/* a chosen PDF's restrictions, under its name */
+.restricted {
+  margin-top: 6px; padding: 8px 10px; border-radius: 8px; background: var(--warn-soft);
+  font-size: 13px; line-height: 1.4; color: var(--ink);
+}
 .callout.bad { background: var(--bad-soft); color: var(--bad); }
 .callout.good { background: var(--good-soft); }
 .callout.good h2 { color: var(--good); }
@@ -309,3 +314,24 @@ body.dragging .drop-veil { display: grid; }
   padding: 0; cursor: pointer;
 }
 .area-remove:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* Review personal data: what was found, listed and marked on the pages */
+.find-bar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
+.find-status { margin: 0; flex: 1 1 260px; }
+.find-status:empty { display: none; }
+.find-status.error { color: var(--bad); }
+.found-tools { display: flex; gap: 8px; margin-bottom: 6px; }
+.found-tools[hidden] { display: none; }
+.found-list { list-style: none; margin: 0 0 12px; padding: 0; max-height: 240px; overflow-y: auto; }
+.found-list:empty { display: none; }
+.found-list li { display: flex; align-items: center; gap: 10px; padding: 3px 0; }
+.found-list .check { flex: 1; min-width: 0; }
+.found-text { font-weight: 600; overflow-wrap: anywhere; }
+.findings .pageframe { cursor: default; overflow: hidden; }   /* text off the visible page */
+/* Ticked (to be removed): shaded in red; unticked (staying): a dashed outline. */
+.found {
+  position: absolute; padding: 0; border: 0; cursor: pointer;
+  background: rgba(214, 40, 40, .28); outline: 2px solid var(--bad); outline-offset: 1px;
+}
+.found[aria-pressed="false"] { background: transparent; outline: 2px dashed var(--muted); }
+.found:focus-visible { outline: 3px solid var(--accent); }
