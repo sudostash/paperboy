@@ -1330,9 +1330,9 @@ def _make_pdf_at(path: Path) -> Path:
     ({"input_paths": []}, "Choose the PDFs, or a folder of them"),
     ({"folder": "FOLDER", "input_paths": ["x.pdf"]}, "Choose PDFs or a folder, not both"),
     ({"folder": 3}, "Choose a folder"),
-    ({"folder": "FOLDER", "recursive": "yes"}, "Choose a folder"),
-    ({"folder": "FOLDER", "output_dir": 3}, "Choose a folder to save into"),
-    ({"folder": "EMPTY"}, "No PDFs in"),
+    ({"folder": "FOLDER", "recursive": "maybe"}, "Check the form: recursive"),
+    ({"folder": "FOLDER", "output_dir": 3}, "Check the form: output_dir"),
+    ({"folder": "EMPTY"}, "No PDFs to process in"),
     ({"folder": "FILE"}, "Not a folder"),
     ({"folder": "/"}, "outside the allowed root"),
 ])
@@ -1347,7 +1347,7 @@ def test_a_workflow_says_what_is_wrong_with_what_it_was_given(api, tmp_path, arg
         args = {**args, "folder": str(spots[args["folder"]])}
     reply = api.run("batch_process", {**args, "steps": WATERMARK})
     assert said in reply["error"]
-    assert api.workflow_progress() is None
+    assert api.workflow_progress() is None and server._LIST_ROOT.get() is None
 
 
 def test_an_empty_folder_says_how_to_include_its_subfolders(api, tmp_path):
@@ -1372,17 +1372,65 @@ def test_a_folder_too_big_to_list_is_refused(api, tmp_path, monkeypatch):
     from paperboy import engine
     monkeypatch.setattr(engine, "list_pdfs", lambda *a: {"files": [], "truncated": True})
     reply = api.run("batch_process", {"folder": str(tmp_path), "steps": WATERMARK})
-    assert "too many files or folders to list" in reply["error"]
+    assert reply["error"].endswith("(too many files or folders); choose a smaller folder")
 
 
 def test_a_folder_is_listed_without_paperboy_root(tmp_path, monkeypatch):
-    """The user chose it in the system's dialog: no PAPERBOY_ROOT is needed."""
+    """The user chose it in the system's dialog: no PAPERBOY_ROOT is needed, for that
+    folder only, and only while the app runs the workflow."""
     import dataclasses
-    api = A.Api(dataclasses.replace(server.SETTINGS, root=None))
+    monkeypatch.setattr(server, "SETTINGS", dataclasses.replace(server.SETTINGS, root=None))
+    api = A.Api()
     _make_pdf_at(tmp_path / "a.pdf")
-    files, dest = api._folder_pdfs(str(tmp_path), False, None)
-    assert files == [str((tmp_path / "a.pdf").resolve())]
-    assert dest == str((tmp_path / "processed").resolve())
+    reply = api.run("batch_process", {"folder": str(tmp_path), "steps": WATERMARK})
+    assert reply["result"]["done"] == 1
+    assert server._LIST_ROOT.get() is None
+    with pytest.raises(Exception, match="PAPERBOY_ROOT"):            # an AI's call can't
+        server.batch_process(steps=WATERMARK, folder=str(tmp_path), overwrite=True)
+
+
+def test_results_keep_their_subfolders_whatever_else_is_there(api, tmp_path):
+    folder = tmp_path / "A"
+    (folder / "2024" / "q1").mkdir(parents=True)
+    _make_pdf_at(folder / "2024" / "q1" / "a.pdf")
+    reply = api.run("batch_process", {"folder": str(folder), "recursive": True,
+                                      "steps": WATERMARK})
+    assert reply["result"]["files"][0]["output"] == str(
+        (folder / "processed" / "2024" / "q1" / "a.pdf").resolve())
+
+
+def test_a_link_to_a_pdf_in_the_folder_is_run_as_its_own(api, tmp_path):
+    folder = tmp_path / "B"
+    folder.mkdir()
+    _make_pdf_at(folder / "real.pdf")
+    (folder / "alias.pdf").symlink_to(folder / "real.pdf")
+    reply = api.run("batch_process", {"folder": str(folder), "steps": WATERMARK})
+    assert reply["result"]["done"] == 2
+
+
+def test_results_may_be_saved_in_a_folder_holding_the_one_chosen(api, tmp_path):
+    folder = tmp_path / "Docs" / "In"
+    folder.mkdir(parents=True)
+    _make_pdf_at(folder / "a.pdf")
+    reply = api.run("batch_process", {"folder": str(folder),
+                                      "output_dir": str(tmp_path / "Docs"),
+                                      "steps": WATERMARK})
+    assert reply["result"]["files"][0]["output"] == str((tmp_path / "Docs" / "a.pdf").resolve())
+
+
+def test_one_workflow_runs_at_a_time(api, make_pdf, monkeypatch):
+    a = make_pdf("a.pdf", 1)
+    second = []
+    real = server._run_plan
+
+    def run_plan(*args, **kwargs):
+        second.append(api.run("batch_process", {"input_paths": [str(a)], "steps": WATERMARK,
+                                                "output_dir": str(a.parent / "other")}))
+        return real(*args, **kwargs)
+    monkeypatch.setattr(server, "_run_plan", run_plan)
+    assert api.run("batch_process", {"input_paths": [str(a)], "steps": WATERMARK})["result"]
+    assert second == [{"error": "A workflow is already running: wait for it to finish"}]
+    assert api.workflow_progress() is None
 
 
 def test_a_workflow_reports_its_progress_while_it_runs(api, make_pdf, monkeypatch):

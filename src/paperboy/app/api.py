@@ -7,9 +7,10 @@ treat what they're given as untrusted: a tool run is checked as the MCP server c
 a call, by the tool's own signature; only screens in the catalog run; and only files
 the app itself wrote can be opened (opening a file can run it, if it is a program).
 
-A workflow (batch_process) may be given a folder the user chose, which the app lists
-itself: the MCP server lists folders only inside PAPERBOY_ROOT, which keeps an AI to
-it, but here the user picked the folder in the system's own dialog.
+A workflow (batch_process) may be given a folder the user chose, which it may list:
+the MCP server lists folders only inside PAPERBOY_ROOT, which keeps an AI to it, but
+here the user picked the folder in the system's own dialog. (PAPERBOY_ROOT, if set,
+still holds.)
 
 Review personal data works as the MCP server's review page does: Python finds the data
 and keeps what it found; the page says only which of those items to redact, and the
@@ -19,7 +20,6 @@ for one redaction (find again for another) and expires, as the review page's lin
 from __future__ import annotations
 
 import base64
-import dataclasses
 import functools
 import io
 import logging
@@ -52,6 +52,14 @@ PAGE_PX = 1400                 # a page's long side in the page view (Redact's b
 GRID_PX = 220                  # a page's long side in the page grids (choosing pages)
 MAX_REVIEWS = 4                # searches for personal data kept for Redact to use
 REVIEW_LIFETIME_S = 1800       # a search expires after this, as the review page's links do
+# batch_process's words for an AI, and the workflow screen's for the same thing.
+WORKFLOW_WORDS = (
+    ("(recursive=true includes its subfolders)",
+     '(tick "Include the PDFs in its subfolders" for theirs)'),
+    ("a batch can process at most", "a workflow can run on at most"),
+    (". Choose a smaller folder, or pass input_paths", ". Choose a smaller folder"),
+    ("; choose a smaller folder or pass input_paths", "; choose a smaller folder"),
+)
 
 
 def _server():
@@ -374,66 +382,47 @@ class Api:
     def _workflow(self, args: dict) -> dict:
         """Run a workflow on the PDFs chosen, or on every PDF in the folder chosen (and
         its subfolders, if args["recursive"]), noting how far it has got for
-        workflow_progress."""
+        workflow_progress. One runs at a time."""
+        from ..paths import resolve
         args = dict(args)
-        folder = args.pop("folder", None)
-        recursive = args.pop("recursive", False)
-        if folder is not None:
+        server = _server()
+        chosen = None
+        if args.get("folder") is not None:
             if args.get("input_paths"):
                 return {"error": "Choose PDFs or a folder, not both"}
-            try:
-                args["input_paths"], args["output_dir"] = self._folder_pdfs(
-                    folder, recursive, args.get("output_dir"))
+            if not isinstance(args["folder"], str):
+                return {"error": "Choose a folder"}
+            try:                                 # inside PAPERBOY_ROOT, if it's set
+                chosen = resolve(args["folder"], self._settings)
             except PdfUserError as exc:
                 return {"error": str(exc)}
+            args["folder"] = str(chosen)
         elif not args.get("input_paths"):
             return {"error": "Choose the PDFs, or a folder of them"}
-        server = _server()
+        else:
+            args.pop("folder", None)
+            args.pop("recursive", None)
         with self._lock:
+            if self._progress is not None:
+                return {"error": "A workflow is already running: wait for it to finish"}
             self._progress = {"done": 0, "total": 0, "message": "Starting"}
 
         def note(done: int, total: int, message: str) -> None:
             with self._lock:
                 self._progress = {"done": done, "total": total, "message": message}
         reporting = server._PROGRESS.set(note)
+        listing = server._LIST_ROOT.set(chosen)
         try:
-            return self._call("batch_process", args)
+            reply = self._call("batch_process", args)
         finally:
+            server._LIST_ROOT.reset(listing)
             server._PROGRESS.reset(reporting)
             with self._lock:
                 self._progress = None
-
-    def _folder_pdfs(self, folder, recursive, output_dir) -> tuple[list[str], str]:
-        """The PDFs in *folder* (hidden ones and those in the results' folder left out)
-        and where their results go: *output_dir*, or a "processed" folder inside it."""
-        server = _server()
-        if not isinstance(folder, str) or not isinstance(recursive, bool):
-            raise PdfUserError("Choose a folder")
-        from ..engine import list_pdfs
-        from ..paths import resolve
-        base = resolve(folder, self._settings)       # inside PAPERBOY_ROOT, if it's set
-        if not base.is_dir():
-            raise PdfUserError(f"Not a folder: {base}")
-        # Listing is confined to the folder the user chose.
-        listed = list_pdfs(dataclasses.replace(self._settings, root=base), base, recursive,
-                           server.MAX_LISTED)
-        if listed["truncated"]:
-            raise PdfUserError(f"{base} has too many files or folders to list; choose a "
-                               "smaller folder")
-        if output_dir is not None and not isinstance(output_dir, str):
-            raise PdfUserError("Choose a folder to save into")
-        dest = resolve(output_dir or str(base / server.BATCH_FOLDER), self._settings)
-        files = [f["path"] for f in listed["files"]
-                 if not server._inside(Path(f["path"]).resolve(), dest)]
-        if not files:
-            raise PdfUserError(f"No PDFs in {base}" + (
-                "" if recursive else " (tick \"Include the PDFs in its subfolders\" for "
-                                     "theirs)"))
-        if len(files) > server.BATCH_MAX_FILES:
-            raise PdfUserError(f"{base} has {len(files)} PDFs; a workflow can run on at "
-                               f"most {server.BATCH_MAX_FILES} at once. Choose a smaller "
-                               "folder")
-        return files, str(dest)
+        if "error" in reply:                     # said as the app's screen says it
+            for server_said, app_says in WORKFLOW_WORDS:
+                reply["error"] = reply["error"].replace(server_said, app_says)
+        return reply
 
     @_own_page
     def workflow_progress(self) -> dict | None:

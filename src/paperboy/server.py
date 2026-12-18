@@ -6,6 +6,7 @@ future streamable-HTTP transport can import the same engine unchanged.
 """
 
 import base64
+import dataclasses
 import functools
 import hashlib
 import inspect
@@ -388,6 +389,9 @@ async def _resolve_passwords(ctx, kwargs: dict, tool: str = "") -> str | None:
 _PROGRESS: ContextVar = ContextVar("paperboy_progress", default=None)
 # The files a batch's typed passwords were given for: the batch runs only on those.
 _BATCH_BOUND: ContextVar[str | None] = ContextVar("paperboy_batch_bound", default=None)
+# A folder a batch may list instead of PAPERBOY_ROOT: set by the app for the folder its
+# user chose in the system's dialog (an AI's calls never set it).
+_LIST_ROOT: ContextVar[Path | None] = ContextVar("paperboy_list_root", default=None)
 
 
 def _report(ctx, done: int, total: int, message: str) -> None:
@@ -2364,7 +2368,9 @@ def _batch_files(folder, input_paths, recursive: bool, limit: int = BATCH_MAX_FI
         raise PdfUserError("Give either folder or input_paths")
     if folder is not None:
         base = resolve(folder, SETTINGS)
-        listed = engine.list_pdfs(SETTINGS, base, recursive, MAX_LISTED)
+        chosen = _LIST_ROOT.get()
+        settings = SETTINGS if chosen is None else dataclasses.replace(SETTINGS, root=chosen)
+        listed = engine.list_pdfs(settings, base, recursive, MAX_LISTED)
         if listed["truncated"]:
             raise PdfUserError(f"Couldn't list every PDF in {base} (too many files or "
                                "folders); choose a smaller folder or pass input_paths")
