@@ -15,6 +15,7 @@ import typing
 from pathlib import Path
 from unittest import mock
 
+import pikepdf
 import pytest
 from mcp.types import CallToolResult, ImageContent, TextContent
 from PIL import Image
@@ -148,9 +149,10 @@ def test_file_info(api, doc, make_encrypted, tmp_path):
     info = api.file_info(str(doc))
     assert info == {"path": str(doc.resolve()), "name": "doc.pdf",
                     "size": doc.stat().st_size, "kind": "pdf", "pages": 5,
-                    "encrypted": False}
+                    "encrypted": False, "restrictions": []}
     locked = api.file_info(str(make_encrypted()))
     assert locked["encrypted"] is True and locked["pages"] is None
+    assert locked["restrictions"] is None                          # unknown until opened
     pic = tmp_path / "pic.png"
     Image.new("RGB", (10, 10)).save(pic)
     assert api.file_info(str(pic))["kind"] == "image"
@@ -159,6 +161,30 @@ def test_file_info(api, doc, make_encrypted, tmp_path):
     assert api.file_info(str(note))["kind"] == "other"
     assert "not found" in api.file_info(str(tmp_path / "missing.pdf"))["error"]
     assert api.file_info(None)["error"] == "Choose a file"
+
+
+NO_CHANGES = pikepdf.Permissions(modify_other=False, extract=False, modify_annotation=False,
+                                 modify_form=False, modify_assembly=True)
+
+
+def test_file_info_says_what_a_restricted_pdf_doesnt_allow(api, make_encrypted):
+    """An owner-only file opens without a password but is restricted; its owner
+    password lifts that. One with an open password says once it's opened."""
+    said = ["changes to its pages", "copying its text", "changes to its comments and links",
+            "filling in its form"]
+    owner_only = make_encrypted("owner.pdf", password="", owner="ownerpw", allow=NO_CHANGES)
+    assert api.file_info(str(owner_only))["restrictions"] == said
+    assert api.file_info(str(owner_only), "ownerpw")["restrictions"] == []
+    assert api.file_info(str(owner_only), "wrong")["restrictions"] == said   # opens anyway
+    both = make_encrypted("both.pdf", password="userpw", owner="ownerpw", allow=NO_CHANGES)
+    assert api.file_info(str(both))["restrictions"] is None
+    assert api.file_info(str(both), "userpw")["restrictions"] == said
+    assert api.file_info(str(both), "ownerpw")["restrictions"] == []
+    assert api.file_info(str(both), "wrong")["restrictions"] is None
+    assert api.file_info(str(both), 5)["restrictions"] is None    # not a password
+    open_all = make_encrypted("open.pdf", password="userpw", owner="ownerpw",
+                              allow=pikepdf.Permissions(modify_assembly=True))
+    assert api.file_info(str(open_all), "userpw")["restrictions"] == []
 
 
 def test_file_info_of_a_damaged_pdf(api, tmp_path, monkeypatch):

@@ -149,10 +149,25 @@
     const card = h("li", { class: "file" }, extra.before || null, thumb,
       h("div", { class: "meta" },
         h("div", { class: "name", title: info.path, text: info.name || basename(info.path) }),
-        h("div", { class: `detail${info.error ? " bad" : ""}`, text: details.join(" · ") })),
+        h("div", { class: `detail${info.error ? " bad" : ""}`, text: details.join(" · ") }),
+        restrictedNote(info)),
       extra.after || null);
     if (!info.error && !info.pending) loadThumb(thumb, info, null);
     return card;
+  }
+
+  // What a PDF's permissions stop the tools doing (file_info's "restrictions"), said as
+  // soon as it's chosen, with the ways round it, rather than when a tool refuses it.
+  function restrictedNote(info) {
+    const r = info.restrictions;
+    if (info.error || !Array.isArray(r) || !r.length) return null;
+    const list = r.length === 1 ? r[0] : `${r.slice(0, -1).join(", ")} or ${r[r.length - 1]}`;
+    return h("div", { class: "restricted", role: "note" },
+      h("strong", { text: "This PDF is restricted. " }),
+      `Whoever made it doesn't allow ${list}, so tools that do that will refuse it. ` +
+      "If you know its owner password, type it in the password box. If it's your own " +
+      "document (a statement, say), open it in Preview, choose File → Print, then PDF → " +
+      "Save as PDF, and use that copy.");
   }
 
   // Previews are made a few at a time, and each once: a list redrawn reuses them.
@@ -232,6 +247,18 @@
       refreshThumb: (password) => {
         const box = zone.querySelector(".thumb");
         if (box && info) loadThumb(box, info, password);
+      },
+      async recheck(password) {
+        // The password typed may be the owner's, which lifts the restrictions.
+        const was = info;
+        if (!was || was.error || was.pending || was.kind !== "pdf" || !was.encrypted) return;
+        const got = await api.file_info(was.path, password || null).catch(() => null);
+        if (info !== was || !got || got.error) return;   // another file was chosen meanwhile
+        info = { ...was, restrictions: got.restrictions };
+        const thumb = zone.querySelector(".thumb");
+        render();
+        const box = zone.querySelector(".thumb");
+        if (thumb && box) box.replaceWith(thumb);      // keep the preview already made
       },
     };
   }
@@ -498,6 +525,7 @@
       linked.changed(update);
       input.addEventListener("change", () => {
         if (linked.refreshThumb) linked.refreshThumb(input.value);
+        if (linked.recheck) linked.recheck(input.value);
       });
     }
     update();

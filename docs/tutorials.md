@@ -125,7 +125,9 @@ programs the app looks for.
    (merging, images to PDF, cleaning up scans), drag the files into order, or use the
    arrows beside each one.
 3. **Set the options.** The usual ones are showing; the rest are under **More options**.
-   A locked PDF gets a password box. Where to save is filled in for you next to your
+   A locked PDF gets a password box. A PDF whose maker restricted it (no changes, no
+   copying) says so under its name as soon as you choose it, with what to do about it.
+   Where to save is filled in for you next to your
    files, or leave it empty for the tool's usual name (`report_rotated.pdf`).
 4. **Click the button** at the bottom (**Merge**, **Make PDF**, **Redact**...). The result
    says where it saved the file, with **Open** and **Show in Finder**; tools that read

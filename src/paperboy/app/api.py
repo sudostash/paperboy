@@ -139,26 +139,44 @@ class Api:
         return {"version": __version__, "groups": list(catalog.GROUPS), "screens": screens}
 
     @_own_page
-    def file_info(self, path: str) -> dict:
-        """A chosen file's name, size and kind; for a PDF, its pages and whether it needs a
-        password to open."""
+    def file_info(self, path: str, password: str | None = None) -> dict:
+        """A chosen file's name, size and kind; for a PDF, its pages, whether it needs a
+        password to open, and what its permissions stop the tools doing ("restrictions":
+        None while it can't be opened; *password* opens it, and lifts them if it's the
+        owner password)."""
         if self._updating:
             return {"error": UPDATED}
         try:
             p = self._input(path)
             info = {"path": str(p), "name": p.name, "size": p.stat().st_size,
-                    "kind": _kind(p), "pages": None, "encrypted": False}
+                    "kind": _kind(p), "pages": None, "encrypted": False,
+                    "restrictions": None}
             if info["kind"] == "pdf":
                 from ..engine import pdf_info
                 details = pdf_info(p, self._settings)
                 info["pages"] = details["pages"]
                 info["encrypted"] = details["is_encrypted"]
+                info["restrictions"] = self._restrictions(p, password) \
+                    if info["encrypted"] else []
             return info
         except PdfUserError as exc:
             return {"error": str(exc)}
         except Exception:
             logger.exception("Reading a file's details failed")
             return {"error": "Paperboy couldn't read this file"}
+
+    def _restrictions(self, p: Path, password: str | None) -> list[str] | None:
+        from ..engine.base import open_pdf, restrictions
+        if password is not None and not isinstance(password, str):
+            return None
+        # A wrong password for a file that opens without one still shows what it restricts.
+        for attempt in dict.fromkeys((password or None, None)):
+            try:
+                with open_pdf(p, self._settings, attempt) as pdf:
+                    return restrictions(pdf)
+            except PdfUserError:              # it needs a password, or not that one
+                continue
+        return None
 
     @_own_page
     def thumbnail(self, path: str, password: str | None = None) -> str | None:

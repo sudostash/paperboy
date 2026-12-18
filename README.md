@@ -164,8 +164,9 @@ paperboy app                        # opens the app
 [Watch the app at work](https://github.com/sudostash/paperboy/releases/download/demo-videos/app.webm):
 two receipts and a photo made into one PDF, three PDFs merged in a new order, a
 proposal stamped DRAFT, a customer's name, signature and phone number redacted by
-boxing them on the pages, and a bank statement's personal details found and redacted,
-its address left as it was.
+boxing them on the pages, a bank statement's personal details found and redacted,
+its address left as it was, and a copy that forbids changes flagged as soon as it's
+chosen.
 
 - **What's in it:** 54 of the tools, in eight groups (Create, Combine & split, Pages,
   Edit, Protect & privacy, Read & export, Fix & archive, Inspect), with a search box
@@ -192,6 +193,11 @@ its address left as it was.
 - **Passwords:** drop a locked PDF and a password box appears for it. Passwords you type
   in the app stay on this computer, so `PAPERBOY_REQUIRE_PASSWORD_REFERENCES` (which keeps
   passwords out of an AI chat) doesn't apply to it.
+- **Restricted PDFs:** some PDFs (bank statements often) open freely but forbid changes,
+  copying their text or rearranging their pages. Choose one and the app says so straight
+  away, under the file, naming what's forbidden, rather than when a tool refuses it: type
+  its owner password if you know it (the warning goes), or, for your own document, open
+  it in Preview, choose File → Print, then PDF → Save as PDF, and use that copy.
 - **The tools behave as they do for an AI:** the same checks, limits and messages, the
   same `PAPERBOY_*` settings, and the originals are never changed.
 - **macOS first.** The window is WebKit on macOS; pywebview also runs on Windows

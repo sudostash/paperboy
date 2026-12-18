@@ -534,6 +534,21 @@ def build_bank_statement(path: Path) -> Path:
     return path
 
 
+def build_restricted_case_file(path: Path) -> Path:
+    """The complaint file (build_case_file), saved so it opens freely but forbids changes,
+    as some banks' statements are: an owner password the reader doesn't have."""
+    import pikepdf
+
+    plain = build_case_file(path.with_name(f"unrestricted-{path.name}"))
+    with pikepdf.open(plain) as pdf:
+        pdf.save(path, encryption=pikepdf.Encryption(
+            user="", owner="not-yours", R=6, allow=pikepdf.Permissions(
+                modify_other=False, modify_annotation=False, modify_form=False,
+                modify_assembly=True)))
+    plain.unlink()
+    return path
+
+
 def build_case_file(path: Path) -> Path:
     """A customer complaint file that names the customer, with their email, phone
     number and a scanned signature, and the depot's notes on a second page that name
@@ -1154,6 +1169,7 @@ BUILDERS = {"report.pdf": build_report, "scan.pdf": build_scan,
             "contract-v2.pdf": build_contract_v2, "taxes.pdf": build_taxes,
             "album.pdf": build_album, "case-file.pdf": build_case_file,
             "bank-statement.pdf": build_bank_statement,
+            "case-file-restricted.pdf": build_restricted_case_file,
             "scanned-letter.pdf": build_scanned_letter, "minutes.pdf": build_minutes,
             "lease.pdf": build_lease, "handbook.pdf": build_handbook,
             "quote.pdf": build_quote, "receipt-taxi.jpg": build_receipt_taxi,
