@@ -2069,3 +2069,109 @@ def test_name_tree_rebuild_keeps_other_keys_as_they_were(tmp_path, settings):
         assert keys.count(b"Dup") == 2   # duplicates already there are left alone
         assert "Résumé".encode("utf-16") in keys
         assert b"[redacted]" in keys
+
+
+# "Card" at 40 pt in Helvetica ends at x = 158.68; the space after it runs to 169.8, its
+# centre at 164.24. A box from 164.6 leaves the centre out but covers 47% of the space.
+SPACED = b"BT /F1 40 Tf 72 600 Td (Card 4111) Tj ET"
+GAP_BOX = [164.6, 580, 320, 660]
+
+
+@pytest.mark.parametrize("rasterize", ["if_needed", "never"])
+def test_a_space_partly_under_an_area_goes_instead_of_the_page(tmp_path, settings, rasterize):
+    """A box started in the gap before a word: the space it partly covers draws nothing,
+    so it's removed (its width kept), not the page made a picture."""
+    src = build(tmp_path / "in.pdf", SPACED)
+    out = tmp_path / "out.pdf"
+    r = E.redact_pdf(src, out, settings, areas=[{"page": 1, "rect": GAP_BOX}],
+                     rasterize=rasterize)
+    page = r["pages"][0]
+    assert page["method"] != "rasterized" and page["text_removed"] == 4    # 4111, not the space
+    with pikepdf.open(out) as pdf:
+        content = pdf.pages[0].obj.Contents.read_bytes()
+    assert b"4111" not in content and b"Card" in content
+    boxes = []
+    for path in (src, out):
+        doc = pdfium.PdfDocument(str(path))
+        try:
+            text = doc[0].get_textpage()
+            boxes.append((text.get_text_range().strip(), text.get_charbox(3)))   # the "d"
+        finally:
+            doc.close()
+    assert boxes[1][0] == "Card"
+    assert boxes[1][1] == pytest.approx(boxes[0][1], abs=0.01)           # where it was
+
+
+def test_a_letter_partly_under_an_area_still_makes_the_page_a_picture(tmp_path, settings):
+    src = build(tmp_path / "in.pdf", SPACED)
+    r = E.redact_pdf(src, tmp_path / "out.pdf", settings,
+                     areas=[{"page": 1, "rect": [148.5, 580, 320, 660]}])     # into the "d"
+    assert r["pages"][0]["reason"] == "a character is partly under an area"
+    assert r["pages"][0]["method"] == "rasterized"
+
+
+SPACE_ONLY = [164.6, 580, 170.0, 660]   # over most of the space, and nothing else
+
+
+@pytest.mark.parametrize("content, box", [
+    (b"BT 7 Tr /F1 40 Tf 72 600 Td (Card 4111) Tj ET 0 0 612 792 re f", SPACE_ONLY),  # clips
+    # Its code 32 draws an X (158.68 to 185.36, centre 172.02): the box covers 41% of it.
+    (b"BT /F2 40 Tf 72 600 Td (Card 4111) Tj ET", [174.5, 580, 320, 660]),
+])
+def test_a_space_that_may_not_be_blank_still_makes_a_picture(tmp_path, settings, content,
+                                                             box):
+    def x_for_space(pdf):
+        return {"/Font": {"/F2": pdf.make_indirect(pikepdf.Dictionary(
+            Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica,
+            Encoding=pikepdf.Dictionary(Type=Name.Encoding, BaseEncoding=Name.WinAnsiEncoding,
+                                        Differences=pikepdf.Array([32, Name.X]))))}}
+    src = build(tmp_path / "in.pdf", content, resources=x_for_space)
+    with pytest.raises(PdfUserError, match="partly under an area"):
+        E.redact_pdf(src, tmp_path / "out.pdf", settings,
+                     areas=[{"page": 1, "rect": box}], rasterize="never")
+
+
+def test_a_space_named_by_its_encoding_goes(tmp_path, settings):
+    def win_ansi(pdf):
+        return {"/Font": {"/F2": pdf.make_indirect(pikepdf.Dictionary(
+            Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica,
+            Encoding=Name.WinAnsiEncoding))}}
+    src = build(tmp_path / "in.pdf", b"BT /F2 40 Tf 72 600 Td (Card 4111) Tj ET",
+                resources=win_ansi)
+    r = E.redact_pdf(src, tmp_path / "out.pdf", settings,
+                     areas=[{"page": 1, "rect": SPACE_ONLY}], rasterize="never")
+    assert r["pages"][0]["method"] != "rasterized"
+    assert text_of(tmp_path / "out.pdf").split() == ["Card", "4111"]   # the gap stays
+
+
+def test_a_space_starting_a_string_goes(tmp_path, settings):
+    src = build(tmp_path / "in.pdf", b"BT /F1 40 Tf 72 600 Td [(Card) ( 4111)] TJ ET")
+    out = tmp_path / "out.pdf"
+    E.redact_pdf(src, out, settings, areas=[{"page": 1, "rect": GAP_BOX}], rasterize="never")
+    assert text_of(out).strip() == "Card"
+
+
+def test_a_box_ending_in_the_gap_after_a_word(tmp_path, settings):
+    """The space after "Card" (158.68 to 169.8) is 46% under a box ending at 163.8, its
+    centre (164.24) just outside."""
+    src = build(tmp_path / "in.pdf", SPACED)
+    out = tmp_path / "out.pdf"
+    r = E.redact_pdf(src, out, settings, areas=[{"page": 1, "rect": [60, 580, 163.8, 660]}],
+                     rasterize="never")
+    assert r["pages"][0]["text_removed"] == 4 and text_of(out).strip() == "4111"
+
+
+def test_drawing_text_in_place_still_refuses_a_space_partly_under_an_area():
+    """edit_text and translate_pdf draw new text where the old was: a space beside it
+    stays a reason to refuse, as before."""
+    import math
+
+    from paperboy.engine import redact_content as RC
+    pdf = pikepdf.new()
+    page = pdf.add_blank_page(page_size=(612, 792))
+    page.obj.Resources = pikepdf.Dictionary(Font=pikepdf.Dictionary(F1=helvetica(pdf)))
+    page.obj.Contents = pdf.make_stream(SPACED)
+    redactor = RC.Redactor(pdf, [tuple(GAP_BOX)], RC.Budget(math.inf), text_only=True,
+                           draw=lambda held, back, marked: ([], 0.0))
+    with pytest.raises(RC.Unsure, match="a character is partly under an area"):
+        redactor.page(page.obj, page.obj.Resources, None)

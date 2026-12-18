@@ -1409,3 +1409,373 @@ def test_pages_typed_before_choosing_the_pdf_are_kept(app, tmp_path):
     app.wait_for_selector(".pagegrid-page[aria-pressed='true']")
     chosen = app.locator(".pagegrid-page[aria-pressed='true']")
     assert [chosen.nth(i).get_attribute("data-page") for i in range(chosen.count())] == ["2", "3"]
+
+
+# --------------------------------------------------------------------------- #
+# Review personal data
+# --------------------------------------------------------------------------- #
+
+
+def personal(path: Path, rotate: int = 0, crop=None) -> Path:
+    """Page 1: a name, an email address and a card number, and a line to keep; page 2:
+    the name again. *rotate* turns page 1, and *crop* is its crop box."""
+    from reportlab.pdfgen import canvas
+    c = canvas.Canvas(str(path), pagesize=(612, 792))
+    c.setFont("Helvetica", 16)
+    c.drawString(72, 700, "Jordan Rivera")
+    c.drawString(72, 660, "Email: jordan.rivera@example.com")
+    c.drawString(72, 620, "Card: 4111 1111 1111 1111")
+    c.drawString(72, 300, "Keep this line")
+    c.showPage()
+    c.setFont("Helvetica", 16)
+    c.drawString(72, 700, "Jordan Rivera, again")
+    c.showPage()
+    c.save()
+    if rotate or crop:
+        with pikepdf.open(path, allow_overwriting_input=True) as pdf:
+            if rotate:
+                pdf.pages[0].obj.Rotate = rotate
+            if crop:
+                pdf.pages[0].obj.CropBox = pikepdf.Array(crop)
+            pdf.save(path)
+    return path
+
+
+def review(page, src, texts=""):
+    """Open Review personal data on *src* and find what's in it."""
+    show(page, "redact_sensitive_data")
+    drop(page, src)
+    picture(page, 1)
+    if texts:
+        field(page, "texts").locator("textarea").fill(texts)
+    page.click(".find-bar button")
+    page.wait_for_selector(".found-list li, .find-status.error, .find-status:has-text('Nothing')")
+
+
+def test_review_asks_for_a_pdf_first(app):
+    show(app, "redact_sensitive_data")
+    assert "Choose a PDF, then look for personal data" in field(app, "review").inner_text()
+    app.click("button.primary")
+    assert "Click Find personal data first" in field(app, "review").inner_text()
+
+
+def test_what_is_found_is_listed_and_marked_on_its_page(app, tmp_path):
+    src = personal(tmp_path / "me.pdf")
+    review(app, src, "Jordan Rivera")
+    assert app.locator(".found-list .found-text").all_inner_texts() == [
+        "Jordan Rivera", "jordan.rivera@example.com", "4111 1111 1111 1111", "Jordan Rivera"]
+    assert app.inner_text(".find-status") == "4 items found; 4 to be removed."
+    assert app.locator(".found-list li").nth(1).inner_text().endswith("page 1")
+    assert "Email address" in app.locator(".found-list li").nth(1).inner_text()
+    assert app.locator(".pageslot[data-page='1'] .found").count() == 3
+    assert app.inner_text(".pageslot[data-page='1'] .pagelabel") == "Page 1 · 3 items"
+    assert app.locator(".find-bar button").inner_text() == "Find again"
+    to_page(app, 2)
+    assert app.locator(".pageslot[data-page='2'] .found").count() == 1
+    app.locator(".found-list li").nth(3).locator(".linkish").click()   # "page 2"
+    assert "Page 2 of 2" in field(app, "review").inner_text()
+
+
+@pytest.mark.parametrize("crop", [None, [40, 200, 560, 760]])
+@pytest.mark.parametrize("rotate", [0, 90, 180, 270])
+def test_each_mark_covers_its_text_on_the_picture(app, tmp_path, rotate, crop):
+    """Where the mark is drawn is where the text is, on the page as shown, turned or
+    cropped or not."""
+    src = personal(tmp_path / "me.pdf", rotate, crop)
+    review(app, src)
+    found = app.locator(".pageslot[data-page='1'] .found").first   # the email address
+    box, img = found.bounding_box(), picture(app, 1).bounding_box()
+    view = app.api.page_view(str(src), 1)
+    a, b, c, d, e, f = view["place"]
+    rect = app.api.find_personal_data({"input_path": str(src)})["result"]["findings"][0]["rects"][0]
+    corners = []
+    for u, v in ((box["x"] - img["x"]) / img["width"], (box["y"] - img["y"]) / img["height"]), \
+            ((box["x"] + box["width"] - img["x"]) / img["width"],
+             (box["y"] + box["height"] - img["y"]) / img["height"]):
+        corners.append((a * u + c * v + e, b * u + d * v + f))
+    shown = [min(x for x, _ in corners), min(y for _, y in corners),
+             max(x for x, _ in corners), max(y for _, y in corners)]
+    assert shown == pytest.approx(rect, abs=1.5)
+
+
+def test_unticking_keeps_an_item_from_list_or_page(app, tmp_path):
+    src = personal(tmp_path / "me.pdf")
+    review(app, src, "Jordan Rivera")
+    app.locator(".found-list li input").nth(0).uncheck()
+    first = app.locator(".pageslot[data-page='1'] .found[data-id='1']")
+    assert first.get_attribute("aria-pressed") == "false"
+    assert app.inner_text(".find-status") == "4 items found; 3 to be removed."
+    app.locator(".pageslot[data-page='1'] .found[data-id='2']").click()   # on the page
+    assert not app.locator(".found-list li input").nth(1).is_checked()
+    assert app.inner_text(".find-status") == "4 items found; 2 to be removed."
+    first.click()                                                       # and back
+    assert app.locator(".found-list li input").nth(0).is_checked()
+    app.click(".found-tools button:has-text('Untick all')")
+    assert app.inner_text(".find-status") == "4 items found; 0 to be removed."
+    assert app.locator(".found[aria-pressed='true']").count() == 0
+    app.click(".found-tools button:has-text('Tick all')")
+    assert app.locator(".found-list li input:not(:checked)").count() == 0
+
+
+def test_redact_removes_only_what_is_ticked(app, tmp_path):
+    src = personal(tmp_path / "me.pdf")
+    review(app, src, "Jordan Rivera")
+    app.locator(".found-list li input").nth(0).uncheck()               # the name on page 1
+    sent = sending(app)
+    out = run(app)
+    assert sent[-1]["review"]["approved"] == [2, 3, 4]
+    assert sent[-1]["texts"] == ["Jordan Rivera"]
+    assert "Saved as" in out and "Skipped\n1" in out
+    redaction = out[out.index("Redaction"):]
+    assert "Match count" not in redaction and "Pages searched" not in redaction
+    written = tmp_path / "me_redacted.pdf"
+    first, second = [p.extract_text() for p in PdfReader(str(written)).pages]
+    assert "Jordan Rivera" in first and "Keep this line" in first
+    assert "jordan.rivera@example.com" not in first and "4111" not in first
+    assert "Jordan Rivera" not in second
+
+
+def test_changing_the_search_asks_to_find_again(app, tmp_path):
+    src = personal(tmp_path / "me.pdf")
+    review(app, src)
+    field(app, "texts").locator("textarea").fill("Jordan Rivera")
+    assert app.inner_text(".find-status") == "What to look for changed: find again."
+    assert app.locator(".found").count() == 0 and app.locator(".found-list li").count() == 0
+    app.click("button.primary")
+    assert "Click Find personal data first" in field(app, "review").inner_text()
+    app.click(".find-bar button")
+    app.wait_for_selector(".found-list li")
+    assert app.locator(".found-list li").count() == 4        # with the name, both times
+
+
+def test_another_file_or_password_forgets_the_search(app, tmp_path):
+    src = personal(tmp_path / "me.pdf")
+    review(app, src)
+    app.evaluate("""() => { const i = document.querySelector('[data-field=password] input');
+        i.value = 'secret'; i.dispatchEvent(new Event('change')); }""")  # hidden: not locked
+    assert app.inner_text(".find-status") == "The password changed: find again."
+    other = personal(tmp_path / "other.pdf")
+    drop(app, other)
+    app.wait_for_selector(".find-bar button:has-text('Find personal data')")
+    assert app.locator(".found-list li").count() == 0
+
+
+def test_nothing_found_says_how_to_find_more(app, tmp_path):
+    src = letter(tmp_path / "letter.pdf")
+    review(app, src)
+    assert "Nothing was found" in app.inner_text(".find-status")
+    assert app.locator(".found-tools").is_hidden()
+
+
+def test_pages_without_text_are_named(app, tmp_path):
+    src = demo_pdfs.build_scan(tmp_path / "scan.pdf")
+    review(app, src)
+    assert app.inner_text(".find-status") == (
+        "Nothing was found. Pages 2, 4 have no text to search (scans): make their text "
+        "searchable first.")
+
+
+def test_a_search_that_fails_says_why(app, tmp_path):
+    src = personal(tmp_path / "me.pdf")
+    show(app, "redact_sensitive_data")
+    drop(app, src)
+    picture(app, 1)
+    app.api.find_personal_data = lambda args: {"error": "Something particular"}
+    app.click(".find-bar button")
+    app.wait_for_selector(".find-status.error")
+    assert app.inner_text(".find-status") == "Something particular"
+    assert app.locator(".find-bar button").is_enabled()
+
+
+def test_a_search_the_bridge_drops_says_so(app, tmp_path):
+    src = personal(tmp_path / "me.pdf")
+    show(app, "redact_sensitive_data")
+    drop(app, src)
+    picture(app, 1)
+    app.evaluate("() => { window.pywebview.api.find_personal_data ="
+                 " () => Promise.reject(new Error('bridge')); }")
+    app.click(".find-bar button")
+    app.wait_for_selector(".find-status.error")
+    assert "couldn't look for personal data" in app.inner_text(".find-status")
+
+
+def test_a_bad_search_field_is_marked_not_sent(app, tmp_path):
+    src = personal(tmp_path / "me.pdf")
+    show(app, "redact_sensitive_data")
+    drop(app, src)
+    picture(app, 1)
+    app.evaluate("() => { window.paperboy.searched = 0; const real ="
+                 " window.pywebview.api.find_personal_data;"
+                 " window.pywebview.api.find_personal_data = (a) => {"
+                 " window.paperboy.searched++; return real(a); }; }")
+    app.evaluate("""() => { const f = document.querySelector('[data-field=pages] input');
+        f.value = '1'; f.dispatchEvent(new Event('input')); }""")
+    app.click(".find-bar button")
+    app.wait_for_selector(".found-list li")
+    assert app.evaluate("window.paperboy.searched") == 1
+
+
+def test_one_page_without_text_is_named_with_what_was_found(app, tmp_path):
+    src = personal(tmp_path / "me.pdf")
+    real = app.api.find_personal_data
+
+    def one_scan(args):
+        reply = real(args)
+        reply["result"]["pages_without_text"] = [3]
+        return reply
+    app.api.find_personal_data = one_scan
+    review(app, src)
+    assert app.inner_text(".find-status") == (
+        "2 items found; 2 to be removed. Page 3 has no text to search (a scan): make its "
+        "text searchable first.")
+
+
+def test_a_search_changed_while_it_runs_is_dropped(app, tmp_path):
+    src = personal(tmp_path / "me.pdf")
+    show(app, "redact_sensitive_data")
+    drop(app, src)
+    picture(app, 1)
+    app.evaluate("""() => { const real = window.pywebview.api.find_personal_data;
+        window.pywebview.api.find_personal_data = (a) => new Promise((ok) =>
+            setTimeout(() => ok(real(a)), 400)); }""")
+    app.click(".find-bar button")
+    field(app, "texts").locator("textarea").fill("Jordan Rivera")       # while it looks
+    app.wait_for_timeout(1200)
+    assert app.inner_text(".find-status") == "What to look for changed: find again."
+    assert app.locator(".found-list li").count() == 0
+    assert app.locator(".find-bar button").is_enabled()
+
+
+def test_a_mark_off_the_visible_page_stays_in_its_frame(app, tmp_path):
+    src = personal(tmp_path / "me.pdf", crop=[0, 0, 612, 650])         # the name is above it
+    review(app, src, "Jordan Rivera")
+    assert app.locator(".found-list .found-text").first.inner_text() == "Jordan Rivera"
+    assert app.evaluate("getComputedStyle(document.querySelector('.findings .pageframe'))"
+                        ".overflow") == "hidden"
+
+
+def test_redacting_twice_needs_another_search(app, tmp_path):
+    src = personal(tmp_path / "me.pdf")
+    review(app, src)
+    run(app)
+    app.click("button.primary")
+    app.wait_for_selector(".status .callout.bad")
+    assert "Click Find to look for personal data again" in app.inner_text(".status")
+
+
+def test_a_locked_pdf_shows_the_first_item_found(app, tmp_path):
+    plain = personal(tmp_path / "plain.pdf")
+    src = tmp_path / "locked.pdf"
+    with pikepdf.open(plain) as pdf:
+        pdf.save(src, encryption=pikepdf.Encryption(user="pw", owner="owner"))
+    show(app, "redact_sensitive_data")
+    drop(app, src)
+    app.wait_for_selector("[data-field=password] input:visible")
+    field(app, "password").locator("input").fill("pw")
+    field(app, "password").locator("input").dispatch_event("change")
+    picture(app, 1)
+    field(app, "pages").locator("input").fill("2")
+    field(app, "texts").locator("textarea").fill("Jordan Rivera")      # on page 2, again
+    app.click(".find-bar button")
+    app.wait_for_selector(".found-list li")
+    app.wait_for_timeout(300)
+    assert "Page 2 of 2" in field(app, "review").inner_text()
+
+
+# --------------------------------------------------------------------------- #
+# Restricted PDFs
+# --------------------------------------------------------------------------- #
+
+NO_CHANGES = pikepdf.Permissions(modify_other=False, modify_annotation=False,
+                                 modify_form=False, modify_assembly=True)
+
+
+def restricted(path: Path, user: str = "", owner: str = "ownerpw", allow=NO_CHANGES) -> Path:
+    plain = letter(path.with_name("plain-" + path.name))
+    with pikepdf.open(plain) as pdf:
+        pdf.save(path, encryption=pikepdf.Encryption(user=user, owner=owner, R=6, allow=allow))
+    return path
+
+
+def note(page, name="input_path"):
+    return field(page, name).locator(".restricted")
+
+
+def test_a_restricted_pdf_is_said_to_be_as_soon_as_it_is_chosen(app, tmp_path):
+    src = restricted(tmp_path / "statement.pdf")
+    show(app, "redact_pdf")
+    drop(app, src)
+    note(app).wait_for()
+    text = note(app).inner_text()
+    assert text.startswith("This PDF is restricted.")
+    assert "doesn't allow changes to its pages, changes to its comments and links or " \
+           "filling in its form" in text
+    assert "owner password" in text and "Print" in text and "Save as PDF" in text
+    assert note(app).get_attribute("role") == "note"
+    assert field(app, "password").is_visible()                     # where to type it
+
+
+def test_the_owner_password_lifts_the_warning(app, tmp_path):
+    src = restricted(tmp_path / "statement.pdf")
+    show(app, "add_watermark")
+    drop(app, src)
+    note(app).wait_for()
+    field(app, "password").locator("input").fill("ownerpw")
+    field(app, "password").locator("input").dispatch_event("change")
+    note(app).wait_for(state="detached")
+    field(app, "password").locator("input").fill("wrong")         # back: restricted again
+    field(app, "password").locator("input").dispatch_event("change")
+    app.wait_for_timeout(500)
+    assert note(app).count() == 1
+
+
+def test_a_locked_pdf_says_once_its_open_password_is_typed(app, tmp_path):
+    src = restricted(tmp_path / "statement.pdf", user="userpw")
+    show(app, "rotate_pages")
+    drop(app, src)
+    app.wait_for_selector("#screen .file .detail:has-text('locked')")
+    assert note(app).count() == 0                                   # unknown yet
+    field(app, "password").locator("input").fill("userpw")
+    field(app, "password").locator("input").dispatch_event("change")
+    note(app).wait_for()
+    assert "changes to its pages" in note(app).inner_text()
+
+
+def test_an_unrestricted_pdf_says_nothing(app, tmp_path):
+    src = letter(tmp_path / "letter.pdf")
+    show(app, "redact_pdf")
+    drop(app, src)
+    app.wait_for_selector("#screen .file .detail:has-text('pages')")
+    assert note(app).count() == 0
+    opened = restricted(tmp_path / "open.pdf", allow=pikepdf.Permissions(modify_assembly=True))
+    drop(app, opened)
+    app.wait_for_selector("#screen .file .detail:has-text('password protected')")
+    assert note(app).count() == 0
+
+
+def test_a_restricted_pdf_in_a_list_is_said_to_be(app, tmp_path):
+    src = restricted(tmp_path / "statement.pdf",
+                     allow=pikepdf.Permissions(modify_assembly=False))
+    other = letter(tmp_path / "letter.pdf")
+    show(app, "merge_pdfs")
+    drop(app, other, src)
+    note(app, "input_paths").wait_for()
+    assert note(app, "input_paths").count() == 1
+    assert "adding, removing, reordering or rotating pages" in \
+        note(app, "input_paths").inner_text()
+
+
+def test_a_recheck_for_a_file_since_replaced_is_dropped(app, tmp_path):
+    src = restricted(tmp_path / "statement.pdf")
+    show(app, "rotate_pages")
+    drop(app, src)
+    note(app).wait_for()
+    app.evaluate("""() => { const real = window.pywebview.api.file_info;
+        window.pywebview.api.file_info = (p, pw) => pw ? new Promise((ok) =>
+            setTimeout(() => ok(real(p, pw)), 400)) : real(p, pw); }""")
+    field(app, "password").locator("input").fill("ownerpw")
+    field(app, "password").locator("input").dispatch_event("change")
+    drop(app, restricted(tmp_path / "other.pdf"))                  # before the answer
+    app.wait_for_timeout(900)
+    assert note(app).count() == 1                                   # still the new file's
+    assert "other.pdf" in field(app, "input_path").inner_text()

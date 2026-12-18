@@ -59,7 +59,7 @@ NOUNS = {"pdf": ("a PDF", "PDFs"), "image": ("an image", "images"),
 #               {"page", "rect"}, each rect in the page's own coordinates
 KINDS = {"file", "files", "save", "folder", "pages", "text", "longtext", "number",
          "integer", "toggle", "choice", "checks", "password", "newpassword", "lines",
-         "integers", "margins", "rows", "metadata", "formvalues", "areas"}
+         "integers", "margins", "rows", "metadata", "formvalues", "areas", "findings"}
 
 
 @dataclass(frozen=True)
@@ -71,7 +71,8 @@ class Field:
     required: bool = False
     options: tuple = ()        # choice, checks: (value, label) pairs
     accept: str = ""           # file, files: a key of ACCEPT
-    of: str = ""               # password, formvalues, areas: the file field it belongs to;
+    of: str = ""               # password, formvalues, areas, findings: the file field it
+    #                            belongs to;
     #                            save: the file name suggested when there is no default
     min: float | None = None
     max: float | None = None
@@ -467,6 +468,22 @@ SCREENS: tuple[Screen, ...] = (
             Field("texts", "lines", "Also look for", "Names or addresses, one per line."),
             pages(), opens()),
            action="Find", keywords="pii privacy gdpr email phone"),
+    Screen("redact_sensitive_data", "Review personal data", "Protect & privacy",
+           "Find email addresses, phone and card numbers and the like, see each one on its "
+           "page, and remove the ones you tick for real.",
+           (pdf(),
+            Field("kinds", "checks", "Look for", "Leave all unticked for every kind.",
+                  options=tuple(SENSITIVE)),
+            Field("texts", "lines", "Also look for",
+                  "Names, addresses or account numbers, one per line."),
+            pages(help="Where to look. Leave empty for every page.", label="Pages"),
+            Field("review", "findings", "What was found",
+                  "Untick anything that should stay. Only the pages are changed: copies in "
+                  "the file's details, bookmarks or attachments stay, so use Remove hidden "
+                  "data too before sharing.", of="input_path"),
+            choice("fill", "Cover with", [("black", "Black"), ("white", "White")]),
+            save(), opens()),
+           action="Redact", keywords="pii privacy statement bank account review black out"),
     Screen("sanitize_pdf", "Remove hidden data", "Protect & privacy",
            "Save a copy without metadata, scripts, attachments and earlier versions.",
            (pdf(),
@@ -650,8 +667,6 @@ LEFT_OUT = {
     "list_pdfs": "lists PAPERBOY_ROOT for an AI; the app has file pickers",
     "run_pipeline": "steps written as JSON, for an AI",
     "batch_process": "steps written as JSON, for an AI",
-    "redact_sensitive_data": "the review screen comes in a later version; Find personal "
-                             "data, then Redact, does the job",
 }
 
 

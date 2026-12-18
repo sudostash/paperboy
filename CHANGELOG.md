@@ -7,6 +7,25 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- Review personal data, in the app: a screen for `redact_sensitive_data`. **Find
+  personal data** looks for the kinds the tool finds, plus words typed under **Also look
+  for** (a name, an address, an account number); each item is listed with its kind and
+  page and marked on its page in the scrolling page view, everything ticked. Unticking
+  an item in the list or clicking its mark keeps it; **Redact** removes only what's
+  ticked, into a new copy. Python keeps what it found (the page only says which items to
+  redact, by number), and refuses a redaction whose file, kinds, words or pages differ
+  from the search's, or whose file changed since; a search is used for one redaction and
+  expires after 30 minutes. The screen says that copies in the file's details,
+  bookmarks or attachments stay (Remove hidden data takes those). The page view is shared with Redact's
+  drawing. New `Api.find_personal_data`; the demos have a sample bank statement.
+- The app says when a chosen PDF is restricted, as soon as it's chosen: under the file it
+  names what its permissions forbid (changes to its pages, copying its text, adding,
+  removing, reordering or rotating pages, changes to comments and links, filling in its
+  form), with the ways round it (its owner password, or Print → Save as PDF in Preview
+  for your own document). Typing the owner password lifts the warning; a PDF with an
+  open password says once it's typed. New `engine.base.restrictions`, which names
+  exactly what the tools' permission checks refuse; `Api.file_info` reports it and
+  takes an optional password.
 - Choose pages by sight, in the app: Delete, Extract, Rotate, Rearrange pages and Split
   PDF show the PDF's pages as small pictures beside the pages box, kept in step with
   it both ways. Click pages to choose them (Shift-click for a run; Rotate shows them
@@ -459,6 +478,13 @@ All notable changes to this project are documented here. The format follows
   permission is always granted, per PDF 2.0).
 
 ### Fixed
+- A redaction box that starts or ends in the gap beside a word no longer turns the page
+  into a picture: a space mostly under a box (its centre just outside) is removed with
+  the text, its width kept, since it draws nothing. Before, it counted as a character cut
+  through, and the page became a picture of itself (or, with `rasterize="never"`, was
+  refused). Only a space its font calls one counts (a simple font whose encoding doesn't
+  give code 32 another glyph); letters cut through still make a picture, and so do text
+  that clips, Type 3 and composite fonts; `edit_text` and `translate_pdf` are as before.
 - `edit_text` checks the new text can be seen: the page is drawn without it, and with it
   all black and all white (opaque), and each new character must change the picture
   inside its outline in one of them. New text cut off by a clipping path or hidden under

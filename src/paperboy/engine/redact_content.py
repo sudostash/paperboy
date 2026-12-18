@@ -192,6 +192,30 @@ def _standard(font: pikepdf.Dictionary) -> str | None:
     return None
 
 
+def _space_name(font: pikepdf.Dictionary) -> str | None:
+    """The glyph a simple font's encoding names for code 32, if it names one ("" if its
+    base encoding is one this doesn't know)."""
+    encoding, name = font.get("/Encoding"), None
+    if isinstance(encoding, pikepdf.Dictionary):
+        differences = encoding.get("/Differences")
+        if isinstance(differences, pikepdf.Array):
+            code = 0
+            for item in differences:
+                if isinstance(item, int):
+                    code = int(item)
+                elif isinstance(item, pikepdf.Name):
+                    if code == 32:
+                        name = str(item)[1:]
+                    code += 1
+        if name is not None:
+            return name
+        encoding = encoding.get("/BaseEncoding")
+    if isinstance(encoding, pikepdf.Name):
+        base = str(encoding)[1:]
+        return _fontdata.encodings[base][32] if base in _fontdata.encodings else ""
+    return None
+
+
 def _glyph_names(font: pikepdf.Dictionary, standard: str) -> list:
     builtin = {"Symbol": "SymbolEncoding", "ZapfDingbats": "ZapfDingbatsEncoding"}
     base, differences = builtin.get(standard, "StandardEncoding"), None
@@ -341,6 +365,7 @@ class Font:
 
     def _simple(self, font) -> None:
         self.type3 = font.get("/Subtype") == pikepdf.Name.Type3
+        self.blank_space = not self.type3 and _space_name(font) in (None, "space")
         self.scale = 0.001
         if self.type3:
             m = _matrix(font.get("/FontMatrix"))
@@ -374,6 +399,7 @@ class Font:
 
     def _composite(self, font, budget: Budget | None) -> None:
         self.type3, self.scale = False, 0.001
+        self.blank_space = False   # its code " " may be any glyph
         encoding = font.get("/Encoding")
         if encoding == pikepdf.Name("/Identity-H"):
             self.space, self.single, self.ranges = [(b"\0\0", b"\xff\xff")], None, None
@@ -1144,9 +1170,22 @@ class Redactor:
                             held.update(k for k, a in enumerate(self.areas)
                                         if _inside(cx, cy, (a,)))
                         self.stats["text_removed"] += 1
+                    elif self._partly(font, base, x, width * size * th, low, high, size,
+                                      th, gs.rise):
+                        # A box that starts in the gap before a word: the space it partly
+                        # covers draws nothing, so it goes (its width kept) rather than
+                        # the page being Unsure. Only when redacting, where nothing is
+                        # drawn in its place to line up with.
+                        # (size * th is never 0 here: such a character covers no area.)
+                        if not (spaced and font.blank_space and self.draw is None
+                                and gs.tr < 4):
+                            raise Unsure("a character is partly under an area")
+                        if run:
+                            shown.append(pikepdf.String(bytes(run)))
+                            run = bytearray()
+                        shown.append(-advance * 1000 / (size * th))
+                        removed = True
                     else:
-                        self._partly(font, base, x, width * size * th, low, high, size, th,
-                                     gs.rise)
                         if held and split:  # (a removal has just ended the run)
                             splits.append((len(shown), x, frozenset(held)))
                             held = set()
@@ -1175,25 +1214,27 @@ class Redactor:
         return shown, tm, kept, splits, removed
 
     def _partly(self, font: Font, base, x: float, width: float, low: float, high: float,
-                size: float, th: float, rise: float) -> None:
-        """Refuse a kept character largely under an area (its centre just outside), or a
-        Type 3 character whose drawing reaches under one."""
+                size: float, th: float, rise: float) -> bool:
+        """Whether a kept character is largely under an area (its centre just outside);
+        refuse a Type 3 character whose drawing reaches under one, which may draw
+        anything."""
         if font.type3:
             box = font.box or (-1.0, -1.0, 2.0, 2.0)  # no box given: assume a large one
             glyph = _bbox(base, x + box[0] * size * th, box[1] * size + rise,
                           x + box[2] * size * th, box[3] * size + rise)
             if _overlaps(glyph, self.areas):
                 raise Unsure("a Type 3 character is partly under an area")
-            return
+            return False
         glyph = _bbox(base, x, low, x + width, high)
         area = (glyph[2] - glyph[0]) * (glyph[3] - glyph[1])
         if area <= 0:
-            return
+            return False
         for a in self._index.near(glyph):
             w = min(glyph[2], a[2]) - max(glyph[0], a[0])
             h = min(glyph[3], a[3]) - max(glyph[1], a[1])
             if w > 0 and h > 0 and w * h >= PARTLY * area:
-                raise Unsure("a character is partly under an area")
+                return True
+        return False
 
     def _draw(self, name, res: Resources, gs: _State, depth: int, path: frozenset):
         """For a Do: False if it stays as it is, None to drop it, or the name of a

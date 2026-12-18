@@ -6,6 +6,11 @@ this is that object. The page is the app's own (see window.py), but its methods 
 treat what they're given as untrusted: a tool run is checked as the MCP server checks
 a call, by the tool's own signature; only screens in the catalog run; and only files
 the app itself wrote can be opened (opening a file can run it, if it is a program).
+
+Review personal data works as the MCP server's review page does: Python finds the data
+and keeps what it found; the page says only which of those items to redact, and the
+redaction is refused if the file or the search changed in between. A search is used
+for one redaction (find again for another) and expires, as the review page's links do.
 """
 from __future__ import annotations
 
@@ -14,15 +19,18 @@ import functools
 import io
 import logging
 import os
+import secrets
 import shutil
 import subprocess
 import sys
 import threading
+import time
 import warnings
 from pathlib import Path
+from typing import Annotated, Literal
 
 from mcp.types import CallToolResult
-from pydantic import ValidationError, validate_call
+from pydantic import Field, ValidationError, validate_call
 from pydantic_core import to_jsonable_python
 
 from .. import __version__
@@ -37,6 +45,8 @@ THUMB_MAX_PIXELS = 50_000_000  # a larger picture gets no preview (JPEGs decode 
 MAX_LISTED_ERRORS = 3          # argument problems named in one message
 PAGE_PX = 1400                 # a page's long side in the page view (Redact's boxes)
 GRID_PX = 220                  # a page's long side in the page grids (choosing pages)
+MAX_REVIEWS = 4                # searches for personal data kept for Redact to use
+REVIEW_LIFETIME_S = 1800       # a search expires after this, as the review page's links do
 
 
 def _server():
@@ -109,6 +119,7 @@ class Api:
         self._running = 0                 # tools running now
         self._updating = False            # from "Update now" until the window closes
         self._offered: str | None = None  # the commit update_check last offered
+        self._reviews: dict[str, dict] = {}   # token → a search for personal data
 
     # --- set up by the window -------------------------------------------------------
 
@@ -129,26 +140,44 @@ class Api:
         return {"version": __version__, "groups": list(catalog.GROUPS), "screens": screens}
 
     @_own_page
-    def file_info(self, path: str) -> dict:
-        """A chosen file's name, size and kind; for a PDF, its pages and whether it needs a
-        password to open."""
+    def file_info(self, path: str, password: str | None = None) -> dict:
+        """A chosen file's name, size and kind; for a PDF, its pages, whether it needs a
+        password to open, and what its permissions stop the tools doing ("restrictions":
+        None while it can't be opened; *password* opens it, and lifts them if it's the
+        owner password)."""
         if self._updating:
             return {"error": UPDATED}
         try:
             p = self._input(path)
             info = {"path": str(p), "name": p.name, "size": p.stat().st_size,
-                    "kind": _kind(p), "pages": None, "encrypted": False}
+                    "kind": _kind(p), "pages": None, "encrypted": False,
+                    "restrictions": None}
             if info["kind"] == "pdf":
                 from ..engine import pdf_info
                 details = pdf_info(p, self._settings)
                 info["pages"] = details["pages"]
                 info["encrypted"] = details["is_encrypted"]
+                info["restrictions"] = self._restrictions(p, password) \
+                    if info["encrypted"] else []
             return info
         except PdfUserError as exc:
             return {"error": str(exc)}
         except Exception:
             logger.exception("Reading a file's details failed")
             return {"error": "Paperboy couldn't read this file"}
+
+    def _restrictions(self, p: Path, password: str | None) -> list[str] | None:
+        from ..engine.base import open_pdf, restrictions
+        if password is not None and not isinstance(password, str):
+            return None
+        # A wrong password for a file that opens without one still shows what it restricts.
+        for attempt in dict.fromkeys((password or None, None)):
+            try:
+                with open_pdf(p, self._settings, attempt) as pdf:
+                    return restrictions(pdf)
+            except PdfUserError:              # it needs a password, or not that one
+                continue
+        return None
 
     @_own_page
     def thumbnail(self, path: str, password: str | None = None) -> str | None:
@@ -220,6 +249,51 @@ class Api:
         return self._call("list_form_fields", {"input_path": path,
                                                "password": password or None})
 
+    @_own_page
+    def find_personal_data(self, args: dict) -> dict:
+        """Look for personal data as Review personal data's search asks (input_path,
+        kinds, texts, pages, password): {"result": {"review": token, "findings": [...],
+        "pages_without_text": [...]}} with each finding's text and where it is, for the
+        user to choose from on the page, or {"error": message}."""
+        if not isinstance(args, dict):
+            return {"error": "Check the form"}
+        with self._lock:
+            if self._updating:
+                return {"error": UPDATED}
+            self._running += 1
+        try:
+            return self._find_personal_data(args)
+        finally:
+            with self._lock:
+                self._running -= 1
+
+    def _find_personal_data(self, args: dict) -> dict:
+        from ..engine import sensitive
+        try:
+            search = _checked_search(**args)
+            found = sensitive.detect(self._input(search["input_path"]), self._settings,
+                                     search["kinds"], search["texts"], search["pages"],
+                                     search["password"])
+        except ValidationError as exc:
+            return {"error": _problem(exc)}
+        except (PdfUserError, _server().ToolError) as exc:
+            return {"error": str(exc)}
+        except Exception:
+            logger.exception("Looking for personal data failed")
+            return {"error": "Paperboy couldn't look for personal data in this PDF"}
+        token = secrets.token_urlsafe(16)
+        with self._lock:
+            self._reviews[token] = {"purpose": _purpose(search), "found": found,
+                                    "until": time.monotonic() + REVIEW_LIFETIME_S}
+            while len(self._reviews) > MAX_REVIEWS:   # the oldest go
+                del self._reviews[next(iter(self._reviews))]
+        names = {k: label for k, (label, _) in sensitive.KINDS.items()}
+        findings = [{"id": f["id"], "kind": f["kind"],
+                     "label": names.get(f["kind"], "Your words"), "page": f["page"],
+                     "text": f["text"], "rects": f["rects"]} for f in found["findings"]]
+        return {"result": {"review": token, "findings": findings,
+                           "pages_without_text": found["pages_without_text"]}}
+
     # --- running a tool -----------------------------------------------------------------
 
     @_own_page
@@ -235,12 +309,51 @@ class Api:
                 return {"error": UPDATED}
             self._running += 1
         try:
-            reply = self._call(tool, args)
+            reply = (self._redact_reviewed(args) if tool == "redact_sensitive_data"
+                     else self._call(tool, args))
         finally:
             with self._lock:
                 self._running -= 1
         if "result" in reply:
             self._remember(reply["result"])
+        return reply
+
+    def _redact_reviewed(self, args: dict) -> dict:
+        """Redact the items of a search (find_personal_data) the user left ticked:
+        args["review"] is {"token", "approved": [ids]}; the rest are the tool's."""
+        args = dict(args)
+        review = args.pop("review", None)
+        token = review.get("token") if isinstance(review, dict) else None
+        approved = review.get("approved") if isinstance(review, dict) else None
+        if not isinstance(token, str) or not isinstance(approved, list) or not all(
+                isinstance(i, int) and not isinstance(i, bool) for i in approved):
+            return {"error": "Click Find to look for personal data first"}
+        with self._lock:
+            search = self._reviews.get(token)
+            if search is not None and time.monotonic() > search["until"]:
+                del self._reviews[token]
+                search = None
+        if search is None:
+            return {"error": "Click Find to look for personal data again"}
+        if len(approved) > len(search["found"]["findings"]):
+            return {"error": "Click Find to look for personal data again"}
+        try:
+            asked = _purpose(_checked_search(
+                **{k: args.get(k) for k in ("input_path", "kinds", "texts", "pages")}))
+        except ValidationError as exc:
+            return {"error": _problem(exc)}
+        if asked != search["purpose"]:
+            return {"error": "The PDF or what to look for changed after the search: click "
+                             "Find again"}
+        server = _server()
+        bound = server._REVIEWED.set({"found": search["found"], "approved": approved})
+        try:
+            reply = self._call("redact_sensitive_data", args)
+        finally:
+            server._REVIEWED.reset(bound)
+        if reply.get("result", {}).get("status") == "redacted":
+            with self._lock:                  # used: another redaction needs a new search
+                self._reviews.pop(token, None)
         return reply
 
     def _call(self, tool: str, args: dict) -> dict:
@@ -411,6 +524,28 @@ def placement(box: list[float], rotation: int) -> list[float]:
         180: [-w, 0, 0, h, right, bottom],    # top left is (right, bottom)
         270: [0, -h, -w, 0, right, top],      # top left is (right, top)
     }[rotation % 360]
+
+
+def _search(input_path: str,
+            kinds: Annotated[list[Literal["email", "phone", "card_number", "iban", "us_ssn",
+                                          "uk_ni_number", "date_of_birth"]] | None,
+                             Field(min_length=1)] = None,
+            texts: Annotated[list[str] | None, Field(max_length=50)] = None,
+            pages: str | None = None, password: str | None = None) -> dict:
+    """A search for personal data, as find_sensitive_data takes it."""
+    return {"input_path": input_path, "kinds": kinds, "texts": texts,
+            "pages": pages or None, "password": password or None}
+
+
+_checked_search = validate_call(_search)
+
+
+def _purpose(search: dict) -> tuple:
+    """What a search was for: the file and what was looked for (not the password, which
+    only opens it; the file's bytes are checked when redacting)."""
+    return (str(Path(search["input_path"]).expanduser().resolve()),
+            tuple(sorted(set(search["kinds"] or ()))), tuple(search["texts"] or ()),
+            search["pages"])
 
 
 def where(url: str | None) -> str:
