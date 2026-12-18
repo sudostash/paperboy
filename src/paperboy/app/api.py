@@ -7,6 +7,11 @@ treat what they're given as untrusted: a tool run is checked as the MCP server c
 a call, by the tool's own signature; only screens in the catalog run; and only files
 the app itself wrote can be opened (opening a file can run it, if it is a program).
 
+A workflow (batch_process) may be given a folder the user chose, which it may list:
+the MCP server lists folders only inside PAPERBOY_ROOT, which keeps an AI to it, but
+here the user picked the folder in the system's own dialog. (PAPERBOY_ROOT, if set,
+still holds.)
+
 Review personal data works as the MCP server's review page does: Python finds the data
 and keeps what it found; the page says only which of those items to redact, and the
 redaction is refused if the file or the search changed in between. A search is used
@@ -47,6 +52,14 @@ PAGE_PX = 1400                 # a page's long side in the page view (Redact's b
 GRID_PX = 220                  # a page's long side in the page grids (choosing pages)
 MAX_REVIEWS = 4                # searches for personal data kept for Redact to use
 REVIEW_LIFETIME_S = 1800       # a search expires after this, as the review page's links do
+# batch_process's words for an AI, and the workflow screen's for the same thing.
+WORKFLOW_WORDS = (
+    ("(recursive=true includes its subfolders)",
+     '(tick "Include the PDFs in its subfolders" for theirs)'),
+    ("a batch can process at most", "a workflow can run on at most"),
+    (". Choose a smaller folder, or pass input_paths", ". Choose a smaller folder"),
+    ("; choose a smaller folder or pass input_paths", "; choose a smaller folder"),
+)
 
 
 def _server():
@@ -120,6 +133,7 @@ class Api:
         self._updating = False            # from "Update now" until the window closes
         self._offered: str | None = None  # the commit update_check last offered
         self._reviews: dict[str, dict] = {}   # token → a search for personal data
+        self._progress: dict | None = None    # how far the running workflow has got
 
     # --- set up by the window -------------------------------------------------------
 
@@ -137,7 +151,12 @@ class Api:
     def catalog(self) -> dict:
         server = _server()
         screens = [catalog.to_json(s, getattr(server, s.tool)) for s in catalog.SCREENS]
-        return {"version": __version__, "groups": list(catalog.GROUPS), "screens": screens}
+        runnable = server._step_runners()
+        steps = [catalog.step_json(s, getattr(server, s.tool), s.tool in server.LAST_STEPS)
+                 for s in catalog.SCREENS
+                 if s.tool in runnable and s.tool not in catalog.STEP_LEFT_OUT]
+        return {"version": __version__, "groups": list(catalog.GROUPS), "screens": screens,
+                "steps": steps}
 
     @_own_page
     def file_info(self, path: str, password: str | None = None) -> dict:
@@ -309,8 +328,12 @@ class Api:
                 return {"error": UPDATED}
             self._running += 1
         try:
-            reply = (self._redact_reviewed(args) if tool == "redact_sensitive_data"
-                     else self._call(tool, args))
+            if tool == "redact_sensitive_data":
+                reply = self._redact_reviewed(args)
+            elif tool == "batch_process":
+                reply = self._workflow(args)
+            else:
+                reply = self._call(tool, args)
         finally:
             with self._lock:
                 self._running -= 1
@@ -356,6 +379,58 @@ class Api:
                 self._reviews.pop(token, None)
         return reply
 
+    def _workflow(self, args: dict) -> dict:
+        """Run a workflow on the PDFs chosen, or on every PDF in the folder chosen (and
+        its subfolders, if args["recursive"]), noting how far it has got for
+        workflow_progress. One runs at a time."""
+        from ..paths import resolve
+        args = dict(args)
+        server = _server()
+        chosen = None
+        if args.get("folder") is not None:
+            if args.get("input_paths"):
+                return {"error": "Choose PDFs or a folder, not both"}
+            if not isinstance(args["folder"], str):
+                return {"error": "Choose a folder"}
+            try:                                 # inside PAPERBOY_ROOT, if it's set
+                chosen = resolve(args["folder"], self._settings)
+            except PdfUserError as exc:
+                return {"error": str(exc)}
+            args["folder"] = str(chosen)
+        elif not args.get("input_paths"):
+            return {"error": "Choose the PDFs, or a folder of them"}
+        else:
+            args.pop("folder", None)
+            args.pop("recursive", None)
+        with self._lock:
+            if self._progress is not None:
+                return {"error": "A workflow is already running: wait for it to finish"}
+            self._progress = {"done": 0, "total": 0, "message": "Starting"}
+
+        def note(done: int, total: int, message: str) -> None:
+            with self._lock:
+                self._progress = {"done": done, "total": total, "message": message}
+        reporting = server._PROGRESS.set(note)
+        listing = server._LIST_ROOT.set(chosen)
+        try:
+            reply = self._call("batch_process", args)
+        finally:
+            server._LIST_ROOT.reset(listing)
+            server._PROGRESS.reset(reporting)
+            with self._lock:
+                self._progress = None
+        if "error" in reply:                     # said as the app's screen says it
+            for server_said, app_says in WORKFLOW_WORDS:
+                reply["error"] = reply["error"].replace(server_said, app_says)
+        return reply
+
+    @_own_page
+    def workflow_progress(self) -> dict | None:
+        """How far the running workflow has got: {"done", "total", "message"}, or None
+        when none is running."""
+        with self._lock:
+            return dict(self._progress) if self._progress else None
+
     def _call(self, tool: str, args: dict) -> dict:
         server = _server()
         try:
@@ -375,8 +450,11 @@ class Api:
         if not isinstance(result, dict):
             return
         with self._lock:
-            for key in ("output", "output_dir"):
-                value = result.get(key)
+            made = [result.get("output"), result.get("output_dir")]
+            files = result.get("files")
+            if isinstance(files, list):               # a workflow's results
+                made += [f.get("output") for f in files if isinstance(f, dict)]
+            for value in made:
                 if isinstance(value, str) and value:
                     self._made.add(Path(value).resolve())
 

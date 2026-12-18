@@ -4,7 +4,7 @@
 "use strict";
 
 (function () {
-  const POPULAR = ["images_to_pdf", "merge_pdfs", "split_pdf", "optimize_pdf",
+  const POPULAR = ["batch_process", "images_to_pdf", "merge_pdfs", "split_pdf", "optimize_pdf",
                    "rotate_pages", "convert_to_pdf", "redact_pdf", "encrypt_pdf",
                    "ocr_pdf"];
   const METADATA = [["title", "Title"], ["author", "Author"], ["subject", "Subject"],
@@ -13,6 +13,7 @@
   const LONG_TEXT = 280;          // characters from which a text result gets its own box
   const MAX_TABLE_ROWS = 300;
   const MAX_LIST = 30;
+  const PROGRESS_EVERY_MS = 700;  // how often a running workflow is asked how far it's got
 
   let api = null;
   let catalog = null;
@@ -398,7 +399,7 @@
   function folderWidget(field) {
     const inputId = id("folder");
     const input = h("input", { class: "input", id: inputId, type: "text", spellcheck: "false",
-                               placeholder: "A new folder next to the original" });
+                               placeholder: field.placeholder || "A new folder next to the original" });
     const shell = fieldShell(field, h("div", { class: "row" }, input,
       h("button", { type: "button", class: "btn", text: "Choose…", onclick: async () => {
         const picked = await api.choose_folder().catch(() => null);
@@ -519,7 +520,9 @@
     const shell = fieldShell(field, input, inputId);
     function update() {
       const locked = linked && linked.files().some((f) => f.encrypted);
-      shell.el.hidden = !(field.required || locked);
+      // Under "More options" it's there for whoever opens them (a workflow's folder of PDFs
+      // isn't read until it runs).
+      shell.el.hidden = !(field.required || field.advanced || locked);
     }
     if (linked) {
       linked.changed(update);
@@ -629,7 +632,7 @@
     });
     const shell = fieldShell(field, h("div", {}, inputs.map((i) => i.el)), null);
     async function load() {
-      const f = linked.files()[0];
+      const f = linked && linked.files()[0];
       const mine = ++reading;
       original = {};
       inputs.forEach((i) => { i.input.value = ""; });
@@ -643,7 +646,7 @@
         if (typeof v === "string") { i.input.value = v; original[i.key] = v; }
       }
     }
-    linked.changed(load);
+    if (linked) linked.changed(load);   // a workflow's step has no file to read
     return { field, el: shell.el, error: shell.error,
              get() {
                const out = {};
@@ -1464,6 +1467,107 @@
              } };
   }
 
+  // --- a workflow's steps ------------------------------------------------------------
+  // Tools to run one after another, each with its own form: the tool's screen less what
+  // the workflow gives each PDF (Python's catalog.step_json says which fields).
+
+  function stepsWidget(field) {
+    const steps = [];             // {step: the catalog's, widgets, el}
+    const list = h("ol", { class: "steps", "aria-label": field.label });
+    const pickId = id("step");
+    const picker = h("select", { class: "input", id: pickId },
+      h("option", { value: "", text: "Choose a tool…" }),
+      catalog.groups.map((g) => {
+        const tools = catalog.steps.filter((s) => s.group === g);
+        return tools.length ? h("optgroup", { label: g },
+          tools.map((s) => h("option", { value: s.tool, text: s.title }))) : null;
+      }));
+    const addBtn = h("button", { type: "button", class: "btn", text: "Add step", onclick: () => {
+      if (!picker.value) { picker.focus(); return; }
+      add(picker.value);
+      picker.value = "";
+    } });
+    const shell = fieldShell(field, h("div", {}, list,
+      h("div", { class: "row step-add" }, picker, addBtn)), pickId);
+
+    function add(tool) {
+      const step = catalog.steps.find((s) => s.tool === tool);
+      if (!step || steps.length >= field.max) return;
+      const widgets = [];
+      for (const f of step.fields) widgets.push(buildWidget(f, null, widgets));
+      const main = widgets.filter((w) => !w.field.advanced).map((w) => w.el);
+      const more = widgets.filter((w) => w.field.advanced).map((w) => w.el);
+      const entry = { step, widgets, el: null };
+      entry.el = h("li", { class: "step", "data-step": tool },
+        h("div", { class: "step-head" },
+          h("span", { class: "num" }),
+          h("div", { class: "step-title" }, h("strong", { text: step.title }),
+            h("span", { class: "muted", text: step.summary })),
+          h("div", { class: "row" },
+            h("button", { type: "button", class: "icon-btn up", title: "Move up",
+                          "aria-label": `Move ${step.title} up`, text: "↑",
+                          onclick: () => move(entry, -1) }),
+            h("button", { type: "button", class: "icon-btn down", title: "Move down",
+                          "aria-label": `Move ${step.title} down`, text: "↓",
+                          onclick: () => move(entry, 1) }),
+            h("button", { type: "button", class: "icon-btn remove", title: "Remove",
+                          "aria-label": `Remove ${step.title}`, text: "✕",
+                          onclick: () => { steps.splice(steps.indexOf(entry), 1); render(); } }))),
+        h("div", { class: "step-body" },
+          step.needs ? h("p", { class: "needs", text: `Needs ${step.needs}.` }) : null,
+          step.password ? h("p", { class: "muted", text: "It uses the password under More " +
+                                                            "options, below the steps." }) : null,
+          main.length || more.length || step.password ? main
+            : h("p", { class: "muted", text: "Nothing to choose: it runs as it is." }),
+          more.length ? h("details", { class: "more" }, h("summary", { text: "More options" }), more) : null));
+      steps.push(entry);
+      render();
+      shell.error(null);
+    }
+    function move(entry, by) {
+      const from = steps.indexOf(entry), to = from + by;
+      if (to < 0 || to >= steps.length) return;
+      steps.splice(from, 1);
+      steps.splice(to, 0, entry);
+      render();
+      entry.el.querySelector(by < 0 ? ".up" : ".down").focus();
+    }
+    function render() {
+      list.replaceChildren(...steps.map((s) => s.el));
+      steps.forEach((s, i) => {
+        s.el.querySelector(".num").textContent = `${i + 1}`;
+        s.el.querySelector(".up").disabled = i === 0;
+        s.el.querySelector(".down").disabled = i === steps.length - 1;
+      });
+      addBtn.disabled = steps.length >= field.max;
+      picker.disabled = addBtn.disabled;
+    }
+    render();
+    return { field, el: shell.el, error: shell.error,
+             get() {
+               if (!steps.length) throw new Error("Add a step: choose a tool, then Add step");
+               let ok = true;
+               const out = steps.map(({ step, widgets }) => {
+                 const args = {};
+                 for (const w of widgets) {
+                   w.error(null);
+                   let v;
+                   try { v = w.get(); } catch (e) { w.error(e.message); ok = false; continue; }
+                   if (v === undefined) {
+                     if (w.field.required && !w.el.hidden) { w.error("Required"); ok = false; }
+                     continue;
+                   }
+                   args[w.field.name] = v;
+                 }
+                 return { tool: step.tool, args };
+               });
+               if (!ok) throw new Error("Check the steps above");
+               const early = steps.slice(0, -1).find((s) => s.step.last);
+               if (early) throw new Error(`${early.step.title} must be the last step`);
+               return out;
+             } };
+  }
+
   function buildWidget(field, screen, built) {
     const linked = field.of ? built.find((w) => w.field.name === field.of) : null;
     const password = built.find((w) => w.field.kind === "password" && w.field.of === field.of);
@@ -1490,6 +1594,7 @@
       case "findings": return findingsWidget(field, linked,
                                              built.find((w) => w.field.kind === "password" && w.field.of === field.of) || password,
                                              built);
+      case "steps": return stepsWidget(field);
       case "formvalues": return formValuesWidget(field, linked,
                                                  built.find((w) => w.field.kind === "password" && w.field.of === field.of) || password);
       default: throw new Error(`Unknown field kind ${field.kind}`);
@@ -1574,13 +1679,34 @@
     runBtn.disabled = true;
     status.replaceChildren(h("div", { class: "working" }, h("span", { class: "spinner", "aria-hidden": "true" }),
                              h("span", { text: "Working…" })));
+    const watch = screen.tool === "batch_process" ? watchProgress(status) : null;
     let reply;
     try { reply = await api.run(screen.tool, args); }
     catch (e) { reply = { error: "Paperboy couldn't run this tool" }; }
+    if (watch) clearInterval(watch);
     if (current !== here) return;          // the user moved on to another tool
     runBtn.disabled = false;
     status.replaceChildren(reply.error ? failure(reply.error) : success(reply.result, screen));
     status.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+
+  // A workflow says how far it has got: "3 of 12: name.pdf", with a bar.
+  function watchProgress(status) {
+    const bar = h("progress", { max: "1", value: "0", "aria-label": "Workflow progress" });
+    const text = h("span", { text: "Starting…" });
+    status.replaceChildren(h("div", { class: "working workflow" },
+      h("span", { class: "spinner", "aria-hidden": "true" }), text, bar));
+    let asking = false;
+    return setInterval(async () => {
+      if (asking) return;
+      asking = true;
+      const p = await api.workflow_progress().catch(() => null);
+      asking = false;
+      if (!p || !p.total || !text.isConnected) return;
+      text.textContent = p.done < p.total ? p.message : "Finishing…";
+      bar.max = p.total;
+      bar.value = p.done;
+    }, PROGRESS_EVERY_MS);
   }
 
   // --- results --------------------------------------------------------------------------
@@ -1599,7 +1725,36 @@
                     onclick: () => api.reveal(path) }));
   }
 
+  // A workflow's results: how many were done, and each PDF's.
+  function workflowResult(result) {
+    const files = Array.isArray(result.files) ? result.files : [];
+    const n = files.length;
+    const said = [`${result.done} of ${n} ${n === 1 ? "PDF" : "PDFs"} done`];
+    if (result.failed) said.push(`${result.failed} failed`);
+    if (result.not_run) said.push(`${result.not_run} not run`);
+    const rows = files.map((f) => h("tr", { "data-status": f.status },
+      h("td", { text: basename(f.input) }),
+      h("td", {}, f.status === "done"
+        ? h("span", {}, h("span", { class: "ok", text: "Saved " }),
+            h("button", { type: "button", class: "btn small", text: "Open",
+                          "aria-label": `Open the result of ${basename(f.input)}`,
+                          onclick: () => api.open(f.output) }))
+        : h("span", { class: f.status === "failed" ? "bad" : "muted",
+                      text: f.status === "failed" ? f.error || "Failed" : "Not run" }))));
+    return h("div", {},
+      h("div", { class: `callout ${result.failed || result.not_run ? "warn" : "good"}` },
+        h("h2", { text: said.join(", ") }),
+        result.stopped ? h("p", { text: `${result.stopped}, so the rest weren't run.` }) : null,
+        h("div", {}, "Saved in:"), savedRow(result.output_dir, true)),
+      h("div", { class: "table-wrap" }, h("table", { class: "result-table workflow-files" },
+        h("thead", {}, h("tr", {}, h("th", { text: "PDF" }), h("th", { text: "Result" }))),
+        h("tbody", {}, rows))));
+  }
+
   function success(result, screen) {
+    if (screen.tool === "batch_process" && result && typeof result === "object") {
+      return workflowResult(result);
+    }
     if (result === null || typeof result !== "object") {
       return h("div", { class: "callout good" }, h("h2", { text: "Done" }), h("div", { text: String(result) }));
     }

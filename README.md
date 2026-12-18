@@ -165,14 +165,30 @@ paperboy app                        # opens the app
 two receipts and a photo made into one PDF, three PDFs merged in a new order, a
 report's pages rearranged on their pictures, a proposal stamped DRAFT, a customer's
 name, signature and phone number redacted by boxing them on the pages, a bank
-statement's personal details found and redacted, its address left as it was, and a
-copy that forbids changes flagged as soon as it's chosen.
+statement's personal details found and redacted, its address left as it was, a copy
+that forbids changes flagged as soon as it's chosen, and a folder of PDFs run through a
+workflow of three steps at once.
 
-- **What's in it:** 54 of the tools, in eight groups (Create, Combine & split, Pages,
-  Edit, Protect & privacy, Read & export, Fix & archive, Inspect), with a search box
-  (Cmd/Ctrl+K) to find one. Left out are the tools made for an AI to drive: translating
-  (the AI writes the translation), `view_pages`, `list_pdfs`, `run_pipeline` and
-  `batch_process`.
+- **What's in it:** 55 of the tools, in nine groups (Workflows, Create, Combine &
+  split, Pages, Edit, Protect & privacy, Read & export, Fix & archive, Inspect), with a
+  search box (Cmd/Ctrl+K) to find one. Left out are the tools made for an AI to drive:
+  translating (the AI writes the translation), `view_pages`, `list_pdfs` and
+  `run_pipeline` (**Build a workflow** does what it does, for many PDFs).
+- **Build a workflow:** run several tools one after another on many PDFs at once,
+  instead of one PDF at a time. Drop the PDFs, or choose a folder (tick **Include the
+  PDFs in its subfolders** for theirs), then add the steps: pick a tool, **Add step**, and
+  fill in its options as on its own screen (say Remove hidden data, then Add watermark,
+  then Make smaller). Reorder steps with the arrows; ✕ removes one. **Run workflow**
+  puts each PDF through every step and saves only the last result, under the same name
+  in a `processed` folder beside them (or the folder you choose); the originals aren't
+  changed. A bar shows how far it has got, and the results list each PDF: **Open** for
+  those done, and why for any that failed (the others still run, unless **Stop at the
+  first PDF that fails** is ticked). Up to 100 PDFs and 20 steps at a time; Add a
+  password and Make it PDF/A must be the last step. What's drawn or read from one PDF
+  (boxes to redact, a form's fields, personal data to review) can't be a step; a step
+  can redact words and patterns, and removing a password uses the one under **More
+  options**. This is `batch_process`; picking the folder yourself means it needs no
+  `PAPERBOY_ROOT`.
 - **Review personal data:** drop a PDF (a bank statement, say) and click **Find personal
   data**. Email addresses, phone and card numbers, IBANs, social security and National
   Insurance numbers and dates of birth are found, plus any names, addresses or account

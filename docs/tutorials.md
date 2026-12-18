@@ -149,6 +149,15 @@ address or account number under **Also look for** to find those too. Everything 
 listed and marked on its page, ticked; untick anything to keep (or click its mark on the
 page), then click **Redact**: only what's ticked is removed, in a new copy.
 
+To do the same thing to many PDFs at once (say, take the hidden data out of a year of
+statements, stamp them CONFIDENTIAL and make them smaller), open **Build a workflow**.
+Drop the PDFs, or choose their folder, then add the steps in order: pick a tool, click
+**Add step**, and fill in its options as you would on its own screen. Click **Run
+workflow**: each PDF goes through every step, a bar shows how far it has got, and the
+copies are saved under the same names in a `processed` folder beside the originals. The
+list at the end says which were done (with **Open**) and why any failed; the rest still
+run.
+
 When you run Paperboy from a copy of this repository, the app looks for a newer
 version on GitHub each time it opens. If there is one, a green download icon shows at
 the top right. Click it to see the new version and what's new, then **Update now** to
@@ -514,7 +523,8 @@ names (and subfolders, if you ask for those too) in a `processed` folder, and yo
 originals stay as they are. Each file is handled on its own: one that fails, like a
 password-protected file in the video, is reported and the rest still run. If some
 copies already exist, nothing runs until you say to replace them. Your AI app shows
-progress as each file finishes.
+progress as each file finishes. In the app, **Build a workflow** does the same with
+steps you pick from a menu.
 
 Video: [`batch.webm`](https://github.com/sudostash/paperboy/releases/download/demo-videos/batch.webm)
 

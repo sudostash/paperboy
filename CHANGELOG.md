@@ -7,6 +7,15 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- Build a workflow, in the app: run several tools one after another on many PDFs at once
+  (`batch_process`), instead of one PDF at a time. Drop the PDFs or choose a folder (and
+  its subfolders, if ticked), then add steps from a menu of the 22 tools a workflow can
+  run, each with its own screen's options; reorder them with the arrows, ✕ to remove
+  one. A bar shows how far it has got; the results list each PDF, with **Open** for
+  those done and why any failed. A folder the user chose is listed by the app, so it
+  needs no `PAPERBOY_ROOT`. Workflows is the menu's first group, and a tile on the home
+  screen. New `catalog.step_json` (a tool's form as a step) and `Api.workflow_progress`;
+  `server.LAST_STEPS` names the steps that must come last.
 - Review personal data, in the app: a screen for `redact_sensitive_data`. **Find
   personal data** looks for the kinds the tool finds, plus words typed under **Also look
   for** (a name, an address, an account number); each item is listed with its kind and

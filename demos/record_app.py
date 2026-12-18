@@ -69,6 +69,9 @@ class Picker(Api):
     def choose_files(self, accept="", multiple=False):
         return self.picks.pop(0)
 
+    def choose_folder(self):
+        return self.picks.pop(0)
+
     def reveal(self, path):
         return True
 
@@ -108,6 +111,11 @@ class Film:
         self.page.evaluate("setTimeout(() => document.getElementById('demo-pointer')"
                            ".style.transform = 'translate(-50%, -50%)', 150)")
         self.wait(0.5)
+
+    def choose(self, selector: str, value: str) -> None:
+        self.click(selector)
+        self.page.locator(selector).first.select_option(value)
+        self.wait(0.4)
 
     def type(self, selector: str, text: str) -> None:
         self.click(selector)
@@ -247,6 +255,22 @@ def play(page, folder: Path, pause: float) -> None:
     film.point("[data-field=input_path] .restricted")
     film.wait(3.5)
 
+    # A folder of reports put through a workflow at once: hidden data out, stamped
+    # CONFIDENTIAL, made smaller; each listed as it's done.
+    page.fill("#search", "")
+    film.click("#menu button[data-tool=batch_process]")
+    film.click("[data-field=folder] button:has-text('Choose…')")
+    film.wait(0.8)
+    for tool in ("sanitize_pdf", "add_watermark", "optimize_pdf"):
+        film.choose(".step-add select", tool)
+        film.click(".step-add button")
+        if tool == "add_watermark":
+            film.type(".step[data-step=add_watermark] [data-field=text] input", "CONFIDENTIAL")
+    film.wait(1)
+    film.run()
+    film.point(".workflow-files")
+    film.wait(2)
+
 
 def record(out: Path = OUT, headed: bool = False, pause: float = 1.0,
            browser=None) -> Path:
@@ -266,6 +290,9 @@ def record(out: Path = OUT, headed: bool = False, pause: float = 1.0,
                  "invoice.pdf", "quote.pdf", "proposal.pdf", "case-file.pdf",
                  "bank-statement.pdf", "case-file-restricted.pdf"]
         demo_pdfs.build(names, folder)
+        reports = folder / "To send"
+        reports.mkdir()
+        demo_pdfs.build(["report.pdf", "invoice.pdf", "quote.pdf"], reports)
         api = Picker([
             [str(folder / n) for n in ("receipt-hotel.jpg", "receipt-taxi.jpg",
                                        "lease-photo.jpg")],
@@ -275,6 +302,7 @@ def record(out: Path = OUT, headed: bool = False, pause: float = 1.0,
             [str(folder / "case-file.pdf")],
             [str(folder / "bank-statement.pdf")],
             [str(folder / "case-file-restricted.pdf")],
+            str(reports),
         ])
         videos = out / "videos"
         raw = out / "app" / "raw"

@@ -1225,3 +1225,238 @@ def test_text_off_the_visible_page_is_found_and_redacted(api, tmp_path):
                                       "output_path": str(out),
                                       "review": {"token": found["review"], "approved": [1]}})
     assert "Jordan Rivera" not in _page_texts(api, out)[0]
+
+
+# --------------------------------------------------------------------------- #
+# Workflows
+# --------------------------------------------------------------------------- #
+
+
+def test_every_tool_a_workflow_can_run_is_a_step_or_has_a_reason(api):
+    steps = {s["tool"]: s for s in api.catalog()["steps"]}
+    runnable = set(server._step_runners())
+    assert set(steps) | set(C.STEP_LEFT_OUT) == runnable
+    assert not set(steps) & set(C.STEP_LEFT_OUT) and all(C.STEP_LEFT_OUT.values())
+    assert {t for t, s in steps.items() if s["last"]} == set(server.LAST_STEPS)
+    assert {t for t, s in steps.items() if s["password"]} == {"decrypt_pdf"}
+    order = [s.tool for s in C.SCREENS]
+    assert list(steps) == sorted(steps, key=order.index)      # as the menu has them
+
+
+@pytest.mark.parametrize("tool", sorted(set(server._step_runners()) - set(C.STEP_LEFT_OUT)))
+def test_a_steps_form_fills_only_what_the_step_takes(tool):
+    screen = C.by_tool()[tool]
+    step = C.step_json(screen, getattr(server, tool))
+    params = set(inspect.signature(getattr(server, tool)).parameters) - C.STEP_OWN
+    names = {f["name"] for f in step["fields"]}
+    assert names <= params and not names & C.STEP_OWN
+    for f in step["fields"]:
+        assert f["kind"] not in C.STEP_PER_FILE and not f["grid"] and not f["of"]
+    # What's left out is only what the workflow gives each PDF or what needs one PDF.
+    for f in screen.fields:
+        if f.name not in names:
+            assert f.name in C.STEP_OWN or f.kind in C.STEP_PER_FILE, f.name
+    # Arguments without a default are on the form, so a step can always be filled in.
+    for name, p in inspect.signature(getattr(server, tool)).parameters.items():
+        if p.default is inspect.Parameter.empty and name not in C.STEP_OWN:
+            assert name in names, name
+
+
+def test_a_step_leaves_out_what_is_drawn_on_one_pdf():
+    redact = C.step_json(C.by_tool()["redact_pdf"], server.redact_pdf)
+    assert "areas" not in [f["name"] for f in redact["fields"]]
+    assert {"texts", "patterns"} <= {f["name"] for f in redact["fields"]}
+    rotate = C.step_json(C.by_tool()["rotate_pages"], server.rotate_pages)
+    pages = next(f for f in rotate["fields"] if f["name"] == "pages")
+    assert pages["grid"] == "" and pages["of"] == ""            # typed, not picked
+    assert C.step_json(C.by_tool()["encrypt_pdf"], server.encrypt_pdf, last=True)["last"]
+
+
+WATERMARK = [{"tool": "add_watermark", "args": {"text": "DRAFT"}},
+             {"tool": "add_page_numbers"}]
+
+
+def test_a_workflow_runs_on_the_pdfs_chosen(api, make_pdf, tmp_path):
+    a, b = make_pdf("a.pdf", 2), make_pdf("b.pdf", 3)
+    reply = api.run("batch_process", {"input_paths": [str(a), str(b)], "steps": WATERMARK})
+    result = reply["result"]
+    assert result["done"] == 2 and result["failed"] == 0
+    assert result["output_dir"] == str((tmp_path / "processed").resolve())
+    outs = [Path(f["output"]) for f in result["files"]]
+    assert [p.name for p in outs] == ["a.pdf", "b.pdf"] and all(p.exists() for p in outs)
+    assert "DRAFT" in _page_texts(api, outs[1])[2]
+    assert {p.resolve() for p in outs} <= api._made                 # each may be opened
+    assert Path(result["output_dir"]).resolve() in api._made
+
+
+def test_a_workflow_runs_on_every_pdf_in_a_folder(api, make_pdf, tmp_path):
+    folder = tmp_path / "statements"
+    (folder / "2025").mkdir(parents=True)
+    for name in ("jan.pdf", "feb.pdf", "2025/dec.pdf", ".hidden.pdf"):
+        _make_pdf_at(folder / name)
+    (folder / "notes.txt").write_text("not a PDF")
+    reply = api.run("batch_process", {"folder": str(folder), "steps": WATERMARK})
+    result = reply["result"]
+    assert sorted(Path(f["input"]).name for f in result["files"]) == ["feb.pdf", "jan.pdf"]
+    assert result["output_dir"] == str((folder / "processed").resolve())
+    # Again, with its subfolders: what the first run saved isn't run again.
+    reply = api.run("batch_process", {"folder": str(folder), "recursive": True,
+                                      "steps": WATERMARK, "overwrite": True})
+    assert sorted(Path(f["input"]).name for f in reply["result"]["files"]) == [
+        "dec.pdf", "feb.pdf", "jan.pdf"]
+
+
+def test_a_folder_workflow_saves_where_it_is_told(api, tmp_path):
+    folder, dest = tmp_path / "in", tmp_path / "out"
+    folder.mkdir()
+    _make_pdf_at(folder / "one.pdf")
+    reply = api.run("batch_process", {"folder": str(folder), "output_dir": str(dest),
+                                      "steps": WATERMARK})
+    assert reply["result"]["output_dir"] == str(dest.resolve())
+    assert (dest / "one.pdf").exists()
+
+
+def _make_pdf_at(path: Path) -> Path:
+    from reportlab.pdfgen import canvas
+    c = canvas.Canvas(str(path))
+    c.drawString(72, 720, path.stem)
+    c.showPage()
+    c.save()
+    return path
+
+
+@pytest.mark.parametrize("args, said", [
+    ({}, "Choose the PDFs, or a folder of them"),
+    ({"input_paths": []}, "Choose the PDFs, or a folder of them"),
+    ({"folder": "FOLDER", "input_paths": ["x.pdf"]}, "Choose PDFs or a folder, not both"),
+    ({"folder": 3}, "Choose a folder"),
+    ({"folder": "FOLDER", "recursive": "maybe"}, "Check the form: recursive"),
+    ({"folder": "FOLDER", "output_dir": 3}, "Check the form: output_dir"),
+    ({"folder": "EMPTY"}, "No PDFs to process in"),
+    ({"folder": "FILE"}, "Not a folder"),
+    ({"folder": "/"}, "outside the allowed root"),
+])
+def test_a_workflow_says_what_is_wrong_with_what_it_was_given(api, tmp_path, args, said):
+    (tmp_path / "folder").mkdir()
+    _make_pdf_at(tmp_path / "folder" / "a.pdf")
+    (tmp_path / "empty").mkdir()
+    (tmp_path / "file.pdf").write_bytes(b"%PDF-")
+    spots = {"FOLDER": tmp_path / "folder", "EMPTY": tmp_path / "empty",
+             "FILE": tmp_path / "file.pdf"}
+    if isinstance(args.get("folder"), str) and args["folder"] in spots:
+        args = {**args, "folder": str(spots[args["folder"]])}
+    reply = api.run("batch_process", {**args, "steps": WATERMARK})
+    assert said in reply["error"]
+    assert api.workflow_progress() is None and server._LIST_ROOT.get() is None
+
+
+def test_an_empty_folder_says_how_to_include_its_subfolders(api, tmp_path):
+    (tmp_path / "f" / "sub").mkdir(parents=True)
+    _make_pdf_at(tmp_path / "f" / "sub" / "a.pdf")
+    reply = api.run("batch_process", {"folder": str(tmp_path / "f"), "steps": WATERMARK})
+    assert "Include the PDFs in its subfolders" in reply["error"]
+    reply = api.run("batch_process", {"folder": str(tmp_path / "f"), "recursive": True,
+                                      "steps": WATERMARK})
+    assert "Include" not in reply.get("error", "") and reply["result"]["done"] == 1
+
+
+def test_a_folder_with_too_many_pdfs_is_refused(api, tmp_path, monkeypatch):
+    monkeypatch.setattr(server, "BATCH_MAX_FILES", 2)
+    for n in range(3):
+        _make_pdf_at(tmp_path / f"{n}.pdf")
+    reply = api.run("batch_process", {"folder": str(tmp_path), "steps": WATERMARK})
+    assert "has 3 PDFs; a workflow can run on at most 2" in reply["error"]
+
+
+def test_a_folder_too_big_to_list_is_refused(api, tmp_path, monkeypatch):
+    from paperboy import engine
+    monkeypatch.setattr(engine, "list_pdfs", lambda *a: {"files": [], "truncated": True})
+    reply = api.run("batch_process", {"folder": str(tmp_path), "steps": WATERMARK})
+    assert reply["error"].endswith("(too many files or folders); choose a smaller folder")
+
+
+def test_a_folder_is_listed_without_paperboy_root(tmp_path, monkeypatch):
+    """The user chose it in the system's dialog: no PAPERBOY_ROOT is needed, for that
+    folder only, and only while the app runs the workflow."""
+    import dataclasses
+    monkeypatch.setattr(server, "SETTINGS", dataclasses.replace(server.SETTINGS, root=None))
+    api = A.Api()
+    _make_pdf_at(tmp_path / "a.pdf")
+    reply = api.run("batch_process", {"folder": str(tmp_path), "steps": WATERMARK})
+    assert reply["result"]["done"] == 1
+    assert server._LIST_ROOT.get() is None
+    with pytest.raises(Exception, match="PAPERBOY_ROOT"):            # an AI's call can't
+        server.batch_process(steps=WATERMARK, folder=str(tmp_path), overwrite=True)
+
+
+def test_results_keep_their_subfolders_whatever_else_is_there(api, tmp_path):
+    folder = tmp_path / "A"
+    (folder / "2024" / "q1").mkdir(parents=True)
+    _make_pdf_at(folder / "2024" / "q1" / "a.pdf")
+    reply = api.run("batch_process", {"folder": str(folder), "recursive": True,
+                                      "steps": WATERMARK})
+    assert reply["result"]["files"][0]["output"] == str(
+        (folder / "processed" / "2024" / "q1" / "a.pdf").resolve())
+
+
+def test_a_link_to_a_pdf_in_the_folder_is_run_as_its_own(api, tmp_path):
+    folder = tmp_path / "B"
+    folder.mkdir()
+    _make_pdf_at(folder / "real.pdf")
+    (folder / "alias.pdf").symlink_to(folder / "real.pdf")
+    reply = api.run("batch_process", {"folder": str(folder), "steps": WATERMARK})
+    assert reply["result"]["done"] == 2
+
+
+def test_results_may_be_saved_in_a_folder_holding_the_one_chosen(api, tmp_path):
+    folder = tmp_path / "Docs" / "In"
+    folder.mkdir(parents=True)
+    _make_pdf_at(folder / "a.pdf")
+    reply = api.run("batch_process", {"folder": str(folder),
+                                      "output_dir": str(tmp_path / "Docs"),
+                                      "steps": WATERMARK})
+    assert reply["result"]["files"][0]["output"] == str((tmp_path / "Docs" / "a.pdf").resolve())
+
+
+def test_one_workflow_runs_at_a_time(api, make_pdf, monkeypatch):
+    a = make_pdf("a.pdf", 1)
+    second = []
+    real = server._run_plan
+
+    def run_plan(*args, **kwargs):
+        second.append(api.run("batch_process", {"input_paths": [str(a)], "steps": WATERMARK,
+                                                "output_dir": str(a.parent / "other")}))
+        return real(*args, **kwargs)
+    monkeypatch.setattr(server, "_run_plan", run_plan)
+    assert api.run("batch_process", {"input_paths": [str(a)], "steps": WATERMARK})["result"]
+    assert second == [{"error": "A workflow is already running: wait for it to finish"}]
+    assert api.workflow_progress() is None
+
+
+def test_a_workflow_reports_its_progress_while_it_runs(api, make_pdf, monkeypatch):
+    a = make_pdf("a.pdf", 1)
+    seen = []
+    real = server._run_plan
+
+    def run_plan(*args, **kwargs):
+        seen.append(api.workflow_progress())
+        return real(*args, **kwargs)
+    monkeypatch.setattr(server, "_run_plan", run_plan)
+    assert api.workflow_progress() is None
+    reply = api.run("batch_process", {"input_paths": [str(a)], "steps": WATERMARK})
+    assert reply["result"]["done"] == 1
+    assert seen == [{"done": 0, "total": 1, "message": "1 of 1: “a.pdf”"}]
+    assert api.workflow_progress() is None and server._PROGRESS.get() is None
+
+
+def test_a_workflow_that_fails_forgets_its_progress(api, make_pdf, monkeypatch):
+    monkeypatch.setattr(A, "_checked", lambda tool: mock.Mock(side_effect=RuntimeError("x")))
+    reply = api.run("batch_process", {"input_paths": [str(make_pdf())], "steps": WATERMARK})
+    assert "Something went wrong" in reply["error"]
+    assert api.workflow_progress() is None and server._PROGRESS.get() is None
+
+
+def test_a_workflows_step_problems_are_reported(api, make_pdf):
+    reply = api.run("batch_process", {"input_paths": [str(make_pdf())], "steps": [
+        {"tool": "encrypt_pdf", "args": {"user_password": "x"}}, {"tool": "repair_pdf"}]})
+    assert reply == {"error": "Step 1: encrypt_pdf must be the last step"}
