@@ -7,6 +7,10 @@ treat what they're given as untrusted: a tool run is checked as the MCP server c
 a call, by the tool's own signature; only screens in the catalog run; and only files
 the app itself wrote can be opened (opening a file can run it, if it is a program).
 
+A workflow (batch_process) may be given a folder the user chose, which the app lists
+itself: the MCP server lists folders only inside PAPERBOY_ROOT, which keeps an AI to
+it, but here the user picked the folder in the system's own dialog.
+
 Review personal data works as the MCP server's review page does: Python finds the data
 and keeps what it found; the page says only which of those items to redact, and the
 redaction is refused if the file or the search changed in between. A search is used
@@ -15,6 +19,7 @@ for one redaction (find again for another) and expires, as the review page's lin
 from __future__ import annotations
 
 import base64
+import dataclasses
 import functools
 import io
 import logging
@@ -120,6 +125,7 @@ class Api:
         self._updating = False            # from "Update now" until the window closes
         self._offered: str | None = None  # the commit update_check last offered
         self._reviews: dict[str, dict] = {}   # token → a search for personal data
+        self._progress: dict | None = None    # how far the running workflow has got
 
     # --- set up by the window -------------------------------------------------------
 
@@ -137,7 +143,12 @@ class Api:
     def catalog(self) -> dict:
         server = _server()
         screens = [catalog.to_json(s, getattr(server, s.tool)) for s in catalog.SCREENS]
-        return {"version": __version__, "groups": list(catalog.GROUPS), "screens": screens}
+        runnable = server._step_runners()
+        steps = [catalog.step_json(s, getattr(server, s.tool), s.tool in server.LAST_STEPS)
+                 for s in catalog.SCREENS
+                 if s.tool in runnable and s.tool not in catalog.STEP_LEFT_OUT]
+        return {"version": __version__, "groups": list(catalog.GROUPS), "screens": screens,
+                "steps": steps}
 
     @_own_page
     def file_info(self, path: str, password: str | None = None) -> dict:
@@ -309,8 +320,12 @@ class Api:
                 return {"error": UPDATED}
             self._running += 1
         try:
-            reply = (self._redact_reviewed(args) if tool == "redact_sensitive_data"
-                     else self._call(tool, args))
+            if tool == "redact_sensitive_data":
+                reply = self._redact_reviewed(args)
+            elif tool == "batch_process":
+                reply = self._workflow(args)
+            else:
+                reply = self._call(tool, args)
         finally:
             with self._lock:
                 self._running -= 1
@@ -356,6 +371,77 @@ class Api:
                 self._reviews.pop(token, None)
         return reply
 
+    def _workflow(self, args: dict) -> dict:
+        """Run a workflow on the PDFs chosen, or on every PDF in the folder chosen (and
+        its subfolders, if args["recursive"]), noting how far it has got for
+        workflow_progress."""
+        args = dict(args)
+        folder = args.pop("folder", None)
+        recursive = args.pop("recursive", False)
+        if folder is not None:
+            if args.get("input_paths"):
+                return {"error": "Choose PDFs or a folder, not both"}
+            try:
+                args["input_paths"], args["output_dir"] = self._folder_pdfs(
+                    folder, recursive, args.get("output_dir"))
+            except PdfUserError as exc:
+                return {"error": str(exc)}
+        elif not args.get("input_paths"):
+            return {"error": "Choose the PDFs, or a folder of them"}
+        server = _server()
+        with self._lock:
+            self._progress = {"done": 0, "total": 0, "message": "Starting"}
+
+        def note(done: int, total: int, message: str) -> None:
+            with self._lock:
+                self._progress = {"done": done, "total": total, "message": message}
+        reporting = server._PROGRESS.set(note)
+        try:
+            return self._call("batch_process", args)
+        finally:
+            server._PROGRESS.reset(reporting)
+            with self._lock:
+                self._progress = None
+
+    def _folder_pdfs(self, folder, recursive, output_dir) -> tuple[list[str], str]:
+        """The PDFs in *folder* (hidden ones and those in the results' folder left out)
+        and where their results go: *output_dir*, or a "processed" folder inside it."""
+        server = _server()
+        if not isinstance(folder, str) or not isinstance(recursive, bool):
+            raise PdfUserError("Choose a folder")
+        from ..engine import list_pdfs
+        from ..paths import resolve
+        base = resolve(folder, self._settings)       # inside PAPERBOY_ROOT, if it's set
+        if not base.is_dir():
+            raise PdfUserError(f"Not a folder: {base}")
+        # Listing is confined to the folder the user chose.
+        listed = list_pdfs(dataclasses.replace(self._settings, root=base), base, recursive,
+                           server.MAX_LISTED)
+        if listed["truncated"]:
+            raise PdfUserError(f"{base} has too many files or folders to list; choose a "
+                               "smaller folder")
+        if output_dir is not None and not isinstance(output_dir, str):
+            raise PdfUserError("Choose a folder to save into")
+        dest = resolve(output_dir or str(base / server.BATCH_FOLDER), self._settings)
+        files = [f["path"] for f in listed["files"]
+                 if not server._inside(Path(f["path"]).resolve(), dest)]
+        if not files:
+            raise PdfUserError(f"No PDFs in {base}" + (
+                "" if recursive else " (tick \"Include the PDFs in its subfolders\" for "
+                                     "theirs)"))
+        if len(files) > server.BATCH_MAX_FILES:
+            raise PdfUserError(f"{base} has {len(files)} PDFs; a workflow can run on at "
+                               f"most {server.BATCH_MAX_FILES} at once. Choose a smaller "
+                               "folder")
+        return files, str(dest)
+
+    @_own_page
+    def workflow_progress(self) -> dict | None:
+        """How far the running workflow has got: {"done", "total", "message"}, or None
+        when none is running."""
+        with self._lock:
+            return dict(self._progress) if self._progress else None
+
     def _call(self, tool: str, args: dict) -> dict:
         server = _server()
         try:
@@ -375,8 +461,11 @@ class Api:
         if not isinstance(result, dict):
             return
         with self._lock:
-            for key in ("output", "output_dir"):
-                value = result.get(key)
+            made = [result.get("output"), result.get("output_dir")]
+            files = result.get("files")
+            if isinstance(files, list):               # a workflow's results
+                made += [f.get("output") for f in files if isinstance(f, dict)]
+            for value in made:
                 if isinstance(value, str) and value:
                     self._made.add(Path(value).resolve())
 

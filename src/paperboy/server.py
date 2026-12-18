@@ -2109,6 +2109,10 @@ PIPELINE_TIME_LIMIT_S = 300  # checked between steps; each step has its own limi
 # Arguments a pipeline supplies itself: the file each step reads and writes, and the
 # password that opens it.
 _PIPELINE_OWN = {"input_path", "output_path", "password", "overwrite", "current_password"}
+# Steps that must come last: later steps would open an encrypted result with the new
+# password and re-encrypt it, losing the owner password; or change a PDF/A, leaving a
+# file that claims to be PDF/A but isn't.
+LAST_STEPS = ("encrypt_pdf", "convert_to_pdfa")
 
 
 def _step_runners() -> dict:
@@ -2248,13 +2252,8 @@ def _publish(made, out, overwrite: bool) -> None:
 def _check_plan(plan: list) -> None:
     """The rules on the order of a pipeline's steps, and that a watermark image exists."""
     for n, (tool, args) in enumerate(plan, 1):
-        if tool == "encrypt_pdf" and n != len(plan):
-            # Later steps would open it with the new password and re-encrypt it, and
-            # the owner password given here would be lost.
-            raise ToolError(f"Step {n}: encrypt_pdf must be the last step")
-        if tool == "convert_to_pdfa" and n != len(plan):
-            # Any later change would leave a file that claims to be PDF/A but isn't.
-            raise ToolError(f"Step {n}: convert_to_pdfa must be the last step")
+        if tool in LAST_STEPS and n != len(plan):
+            raise ToolError(f"Step {n}: {tool} must be the last step")
         if tool == "add_watermark" and args.get("image_path"):
             try:  # a missing image must stop the run before step 1, not at this step
                 require_input(args["image_path"], SETTINGS)

@@ -383,3 +383,23 @@ body.dragging .drop-veil { display: grid; }
 }
 .found[aria-pressed="false"] { background: transparent; outline: 2px dashed var(--muted); }
 .found:focus-visible { outline: 3px solid var(--accent); }
+
+/* a workflow's steps, each with its own form */
+.steps { list-style: none; margin: 0 0 10px; padding: 0; }
+.step { border: 1px solid var(--line); border-radius: 9px; background: var(--panel); margin-bottom: 8px; }
+.step-head { display: flex; align-items: center; gap: 12px; padding: 10px 10px 0; }
+.step-head .num {
+  flex: none; width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center;
+  background: var(--accent-soft); color: var(--accent); font-weight: 600; font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+.step-title { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.step-title .muted { font-size: 12.5px; }
+.step-body { padding: 6px 12px 4px 46px; }
+.step-body > .muted { margin: 4px 0 10px; }
+.step-add select { max-width: 320px; }
+.working.workflow progress { flex: 1; max-width: 260px; accent-color: var(--accent); }
+.callout.warn { background: var(--warn-soft); }
+.workflow-files .ok { color: var(--good); font-weight: 600; }
+.workflow-files .bad { color: var(--bad); }
+.workflow-files td { vertical-align: middle; }
