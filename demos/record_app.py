@@ -214,6 +214,21 @@ def play(page, folder: Path, pause: float) -> None:
     film.run()
     film.wait(1.5)
 
+    # A bank statement's personal details found, the address kept, the rest redacted.
+    film.click("#menu button[data-tool=redact_sensitive_data]")
+    film.click("[data-field=input_path] button:has-text('Choose…')")
+    page.wait_for_selector(".pageslot[data-page='1'] img")
+    film.type("[data-field=texts] textarea", "Jordan Rivera\n48 Lantern Street, Apt 5\n"
+                                              "7730 0412 5581")
+    film.click(".find-bar button")
+    page.wait_for_selector(".found-list li")
+    page.locator("[data-field=review]").scroll_into_view_if_needed()
+    film.wait(2)
+    film.click(".found-list li:nth-child(2) input")         # the address stays
+    film.wait(1.5)
+    film.run()
+    film.wait(1.5)
+
     # A copy that forbids changes says so as soon as it's chosen, with what to do.
     page.locator("[data-field=input_path]").scroll_into_view_if_needed()
     film.click("[data-field=input_path] button:has-text('Change…')")
@@ -238,7 +253,7 @@ def record(out: Path = OUT, headed: bool = False, pause: float = 1.0,
     try:
         names = ["receipt-taxi.jpg", "receipt-hotel.jpg", "lease-photo.jpg", "report.pdf",
                  "invoice.pdf", "quote.pdf", "proposal.pdf", "case-file.pdf",
-                 "case-file-restricted.pdf"]
+                 "bank-statement.pdf", "case-file-restricted.pdf"]
         demo_pdfs.build(names, folder)
         api = Picker([
             [str(folder / n) for n in ("receipt-hotel.jpg", "receipt-taxi.jpg",
@@ -246,6 +261,7 @@ def record(out: Path = OUT, headed: bool = False, pause: float = 1.0,
             [str(folder / n) for n in ("report.pdf", "invoice.pdf", "quote.pdf")],
             [str(folder / "proposal.pdf")],
             [str(folder / "case-file.pdf")],
+            [str(folder / "bank-statement.pdf")],
             [str(folder / "case-file-restricted.pdf")],
         ])
         videos = out / "videos"

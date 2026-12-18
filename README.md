@@ -164,14 +164,25 @@ paperboy app                        # opens the app
 [Watch the app at work](https://github.com/sudostash/paperboy/releases/download/demo-videos/app.webm):
 two receipts and a photo made into one PDF, three PDFs merged in a new order, a
 proposal stamped DRAFT, a customer's name, signature and phone number redacted by
-boxing them on the pages, and a copy that forbids changes flagged as soon as it's chosen.
+boxing them on the pages, a bank statement's personal details found and redacted,
+its address left as it was, and a copy that forbids changes flagged as soon as it's
+chosen.
 
-- **What's in it:** 53 of the tools, in eight groups (Create, Combine & split, Pages,
+- **What's in it:** 54 of the tools, in eight groups (Create, Combine & split, Pages,
   Edit, Protect & privacy, Read & export, Fix & archive, Inspect), with a search box
   (Cmd/Ctrl+K) to find one. Left out are the tools made for an AI to drive: translating
   (the AI writes the translation), `view_pages`, `list_pdfs`, `run_pipeline` and
-  `batch_process`. Redacting personal data with a review screen comes later; until
-  then, **Find personal data** and then **Redact** do the job.
+  `batch_process`.
+- **Review personal data:** drop a PDF (a bank statement, say) and click **Find personal
+  data**. Email addresses, phone and card numbers, IBANs, social security and National
+  Insurance numbers and dates of birth are found, plus any names, addresses or account
+  numbers you type under **Also look for**. Each is listed and marked on its page in the
+  same scrolling view as **Redact**; everything starts ticked, and unticking one in the
+  list, or clicking its mark on the page, keeps it. **Redact** removes only what's still
+  ticked, for real, into a new copy (as `redact_sensitive_data` does). Changing the file,
+  the password or what to look for asks you to find again, and a file that changed after
+  the search isn't redacted. Pages that are scans have no text to search: make their text
+  searchable (OCR) first.
 - **Redact by drawing:** **Redact** shows the PDF's pages one under another; scroll
   through them and drag a box over anything (a name, a signature, a photo) and it's
   removed from the file, as `redact_pdf` removes areas. The view says which page you're

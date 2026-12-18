@@ -1829,7 +1829,8 @@ def redact_sensitive_data(
     src = require_input(input_path, SETTINGS)
     found, approved = reviewed["found"], reviewed["approved"]
     findings = found["findings"]
-    chosen = [f for f in findings if f["id"] in set(approved or [])]
+    wanted = set(approved or [])
+    chosen = [f for f in findings if f["id"] in wanted]
     status = ("nothing_found" if not findings else "cancelled" if approved is None
               else "none_approved" if not chosen else "redacted")
     result = {"status": status, "output": None, "found": len(findings),
