@@ -470,6 +470,13 @@ All notable changes to this project are documented here. The format follows
   permission is always granted, per PDF 2.0).
 
 ### Fixed
+- A redaction box that starts or ends in the gap beside a word no longer turns the page
+  into a picture: a space mostly under a box (its centre just outside) is removed with
+  the text, its width kept, since it draws nothing. Before, it counted as a character cut
+  through, and the page became a picture of itself (or, with `rasterize="never"`, was
+  refused). Only a space its font calls one counts (a simple font whose encoding doesn't
+  give code 32 another glyph); letters cut through still make a picture, and so do text
+  that clips, Type 3 and composite fonts; `edit_text` and `translate_pdf` are as before.
 - `edit_text` checks the new text can be seen: the page is drawn without it, and with it
   all black and all white (opaque), and each new character must change the picture
   inside its outline in one of them. New text cut off by a clipping path or hidden under

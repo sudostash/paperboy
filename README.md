@@ -187,8 +187,9 @@ chosen.
   through them and drag a box over anything (a name, a signature, a photo) and it's
   removed from the file, as `redact_pdf` removes areas. The view says which page you're
   on and which pages have boxes (click a page number to go back to it); each box has a ✕
-  to take it away. Pages are shown as you scroll near them, so long PDFs open quickly. Cover whole words: a box that cuts through letters makes that page a
-  picture of itself, so nothing is left half-covered. Words and patterns can still be
+  to take it away. Pages are shown as you scroll near them, so long PDFs open quickly.
+  Cover whole words (starting a box in the gap before a word is fine): a box that cuts
+  through letters makes that page a picture of itself, so nothing is left half-covered. Words and patterns can still be
   typed instead, or as well. Drawing needs a mouse or trackpad.
 - **Passwords:** drop a locked PDF and a password box appears for it. Passwords you type
   in the app stay on this computer, so `PAPERBOY_REQUIRE_PASSWORD_REFERENCES` (which keeps
@@ -557,7 +558,9 @@ All configuration is environment variables. Sensible defaults; nothing is requir
   picture and can blur at the lowest steps (72 dpi).
 - **Redaction removes, then checks.** `redact_pdf` rewrites each page's content without
   what lies under the areas. A character whose centre is in an area is taken out of its
-  string (the space it took is kept, so the rest of the line doesn't move); pictures
+  string (the space it took is kept, so the rest of the line doesn't move), and so is a
+  space mostly under one (a box started in the gap before a word), which draws nothing;
+  any other character mostly under an area makes the page uncertain; pictures
   partly covered have those pixels set to zero in a copy (masks too); pictures, forms and
   drawings wholly inside are dropped. Drawings crossing an area are cut exactly where they
   can be: a filled rectangle (a background, a barcode bar) becomes the rectangles around

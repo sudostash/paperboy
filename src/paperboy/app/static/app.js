@@ -988,7 +988,8 @@
       summary();
       box.replaceChildren(h("p", { class: "help area-how",
         text: "Scroll through the pages and drag a box over anything: it's removed from the file, " +
-              "not just covered. Cover whole words: a box that cuts through letters turns its page " +
+              "not just covered. Cover whole words (a box can start in the gap before one): a box " +
+              "that cuts through letters turns its page " +
               "into a picture, whose text can't be selected." }), bar, pages.pane);
       pages.show(file);               // once on the screen, where the pages can be measured
     }
