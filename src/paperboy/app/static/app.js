@@ -1018,6 +1018,292 @@
              } };
   }
 
+  // --- choosing pages by sight -----------------------------------------------------------
+  // A grid of a PDF's pages beside a pages field, kept in step with what's typed there:
+  // "pick" selects pages (Delete, Extract, Rotate), "order" puts them in a new order
+  // (Rearrange), "split" cuts between them (Split). Pictures come a batch at a time, as
+  // the grid is scrolled near them.
+  const GRID_BATCH = 12;          // pages asked for at once (the engine's limit)
+  const GRID_MAX = 500;           // pages shown; a longer PDF's pages are typed
+
+  // "1-3, 7, 9-" as page numbers of *total* (null if it isn't plain enough to show).
+  function parsePages(text, total, ordered) {
+    const out = [];
+    for (const raw of String(text).split(",")) {
+      const part = raw.trim().toLowerCase();
+      if (!part) continue;
+      const num = (t) => (t === "last" ? total : /^\d+$/.test(t) ? Number(t) : NaN);
+      const m = part.match(/^([^-\s]+)\s*-\s*([^-\s]*)$/);
+      let a, b;
+      if (m) { a = num(m[1]); b = m[2] === "" ? total : num(m[2]); } else { a = b = num(part); }
+      if (!Number.isInteger(a) || !Number.isInteger(b) || a < 1 || b < 1 || a > total || b > total) return null;
+      const step = a <= b ? 1 : -1;
+      if (!ordered && step < 0) [a, b] = [b, a];
+      for (let n = a; ; n += a <= b ? 1 : -1) { out.push(n); if (n === b) break; }
+    }
+    return out;
+  }
+
+  // Page numbers as text: runs of three or more written as ranges ("5-1" going down).
+  function pagesText(nums) {
+    const parts = [];
+    for (let i = 0; i < nums.length;) {
+      let j = i;
+      const step = nums[i + 1] - nums[i];
+      if (step === 1 || step === -1) while (j + 1 < nums.length && nums[j + 1] - nums[j] === step) j++;
+      if (j - i >= 2) { parts.push(`${nums[i]}-${nums[j]}`); i = j + 1; } else { parts.push(String(nums[i])); i++; }
+    }
+    return parts.join(", ");
+  }
+
+  function pageGridWidget(field, linked, password, built) {
+    const base = textWidget(field, field.kind === "pages" ? "pages" : "text");
+    const mode = field.grid;
+    const degrees = mode === "rotate" ? built.find((w) => w.field.name === "degrees") : null;
+    const grid = h("div", { class: `pagegrid ${mode}`, role: "group",
+                            "aria-label": "The PDF's pages" });
+    const note = h("p", { class: "help pagegrid-how" });
+    const box = h("div", { class: "pagegrid-box" }, note, grid);
+    base.input.after(box);
+    let file = null, total = 0, gen = 0;
+    let thumbs = new Map();           // page → {image, width, height}
+    let asked = new Set();            // batches asked for (their first pages)
+    let watch = null;
+    let picked = new Set();           // pick and rotate: the pages chosen
+    let order = [];                   // order: the new order; pages not in it are left out
+    let cuts = new Set();             // split: pages a part ends after
+    let anchor = null;                // pick: the last page clicked, for shift-click
+    let dragging = null;
+
+    const HOW = {
+      pick: "Click pages to choose them (Shift-click for a run of pages), or type them above.",
+      rotate: "Click the pages to turn, or leave them all unchosen to turn every page.",
+      order: "Drag pages into the new order, or use the arrows. ✕ leaves a page out.",
+      split: "Click between two pages to cut there. With no cuts, each page becomes a file.",
+    };
+
+    function write() {
+      // The grid's choice, into the field (as typed).
+      let text = "";
+      if (mode === "pick" || mode === "rotate") text = pagesText([...picked].sort((a, b) => a - b));
+      else if (mode === "order") text = order.length === total && order.every((n, i) => n === i + 1) ? "" : pagesText(order);
+      else if (mode === "split") {
+        const ends = [...cuts].filter((n) => n < total).sort((a, b) => a - b);
+        let start = 1;
+        const parts = [];
+        for (const e of ends) { parts.push(start === e ? String(e) : `${start}-${e}`); start = e + 1; }
+        if (ends.length) parts.push(start === total ? String(total) : `${start}-${total}`);
+        text = parts.join("; ");
+      }
+      base.input.value = text;
+      base.input.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+
+    function read() {
+      // What's typed, into the grid, if it's plain enough to show.
+      if (!total) return;
+      const text = base.input.value.trim();
+      if (mode === "split") {
+        const ranges = text ? text.split(";").map((r) => parsePages(r, total, false)) : [];
+        if (ranges.some((r) => !r || !r.length)) return;
+        cuts = new Set(ranges.slice(0, -1).map((r) => r[r.length - 1]));
+      } else if (mode === "order") {
+        const got = text ? parsePages(text, total, true) : [...Array(total)].map((_, i) => i + 1);
+        if (!got) return;
+        order = got;
+      } else {
+        const got = text ? parsePages(text, total, false) : [];
+        if (!got) return;
+        picked = new Set(got);
+      }
+      draw();
+    }
+    base.input.addEventListener("input", (e) => { if (!e.isTrusted) return; read(); });
+
+    function picture(n) {
+      const t = thumbs.get(n);
+      const frame = h("div", { class: "pagegrid-pic" });
+      if (t && t.image) {
+        const img = h("img", { src: t.image, alt: "", draggable: "false" });
+        frame.append(img);
+        frame.style.aspectRatio = `${t.width} / ${t.height}`;
+      } else if (t) {
+        frame.append(h("span", { class: "muted", text: "Nothing to show" }));
+      }
+      if (mode === "rotate" && degrees && (picked.has(n) || !picked.size)) {
+        const chosen = degrees.select && degrees.select.value !== ""
+          ? degrees.field.options[Number(degrees.select.value)] : null;
+        const turn = chosen ? Number(chosen.value) || 0 : 0;
+        const fit = turn % 180 && t && t.width && t.height
+          ? Math.min(t.width, t.height) / Math.max(t.width, t.height) : 1;   // turned, it fits
+        frame.style.transform = turn ? `rotate(${turn}deg) scale(${fit})` : "";
+      }
+      return frame;
+    }
+
+    function card(n, position) {
+      const label = h("span", { class: "pagegrid-num", text: String(n) });
+      if (mode === "pick" || mode === "rotate") {
+        return h("button", { type: "button", class: "pagegrid-page", "data-page": n,
+                             "aria-pressed": picked.has(n) ? "true" : "false",
+                             "aria-label": `Page ${n}`,
+                             onclick: (e) => choose(n, e.shiftKey) }, picture(n), label);
+      }
+      if (mode === "split") {
+        const parts = [h("div", { class: "pagegrid-page", "data-page": n }, picture(n), label)];
+        if (n < total) {
+          parts.push(h("button", { type: "button", class: "pagegrid-cut", "data-after": n,
+                                   "aria-pressed": cuts.has(n) ? "true" : "false",
+                                   "aria-label": `Cut after page ${n}`, title: "Cut here",
+                                   onclick: () => { if (cuts.has(n)) cuts.delete(n); else cuts.add(n); write(); draw(); } },
+                         h("span", { text: "✂" })));
+        } else {
+          parts.push(h("span", { class: "pagegrid-cut", "aria-hidden": "true" }));   // lined up
+        }
+        return h("div", { class: "pagegrid-cell" }, parts);
+      }
+      // order: a page in the new order (at *position*), or one left out
+      if (position === null) {
+        return h("div", { class: "pagegrid-page out", "data-page": n }, picture(n), label,
+          h("button", { type: "button", class: "btn small", text: "Add back",
+                        "aria-label": `Add page ${n} back, at the end`,
+                        onclick: () => { order.push(n); write(); draw(); } }));
+      }
+      const move = (to) => { const [x] = order.splice(position, 1); order.splice(to, 0, x); write(); draw(); };
+      const el = h("div", { class: "pagegrid-page", "data-page": n, "data-position": position,
+                            draggable: "true" },
+        picture(n), label,
+        h("div", { class: "pagegrid-tools" },
+          h("button", { type: "button", class: "icon-btn", text: "◀", title: "Earlier",
+                        "aria-label": `Move page ${n} earlier`, disabled: position === 0,
+                        onclick: () => move(position - 1) }),
+          h("button", { type: "button", class: "icon-btn", text: "▶", title: "Later",
+                        "aria-label": `Move page ${n} later`, disabled: position === order.length - 1,
+                        onclick: () => move(position + 1) }),
+          h("button", { type: "button", class: "icon-btn", text: "✕", title: "Leave out",
+                        "aria-label": `Leave page ${n} out`,
+                        onclick: () => { order.splice(position, 1); write(); draw(); } })));
+      el.addEventListener("dragstart", (e) => { dragging = position; e.dataTransfer.effectAllowed = "move";
+                                                el.classList.add("dragging"); });
+      el.addEventListener("dragend", () => { dragging = null; el.classList.remove("dragging"); });
+      el.addEventListener("dragover", (e) => { if (dragging !== null) { e.preventDefault(); el.classList.add("target"); } });
+      el.addEventListener("dragleave", () => el.classList.remove("target"));
+      el.addEventListener("drop", (e) => {
+        e.preventDefault();
+        el.classList.remove("target");
+        if (dragging === null || dragging === position) return;
+        const [x] = order.splice(dragging, 1);
+        order.splice(position, 0, x);
+        dragging = null;
+        write(); draw();
+      });
+      return el;
+    }
+
+    function choose(n, run) {
+      if (run && anchor !== null) {
+        const on = !picked.has(n);
+        const [a, b] = anchor < n ? [anchor, n] : [n, anchor];
+        for (let k = a; k <= b; k++) { if (on) picked.add(k); else picked.delete(k); }
+      } else if (picked.has(n)) picked.delete(n); else picked.add(n);
+      anchor = n;
+      write(); draw();
+    }
+
+    function draw() {
+      if (!total) return;
+      const top = grid.scrollTop;
+      let cards;
+      if (mode === "order") {
+        const left = [];
+        for (let n = 1; n <= total; n++) if (!order.includes(n)) left.push(n);
+        cards = order.map((n, i) => card(n, i)).concat(left.length
+          ? [h("p", { class: "pagegrid-left muted", text: `Left out (${left.length}):` }), ...left.map((n) => card(n, null))]
+          : []);
+      } else {
+        cards = [...Array(total)].map((_, i) => card(i + 1, i));
+      }
+      grid.replaceChildren(...cards);
+      grid.scrollTop = top;
+      summary();
+      watchCards();
+    }
+
+    function summary() {
+      if (mode === "pick") note.textContent = picked.size ? `${picked.size} of ${total} pages chosen. ${HOW.pick}` : HOW.pick;
+      else if (mode === "rotate") note.textContent = picked.size ? `${picked.size} of ${total} pages to turn. ${HOW.rotate}` : HOW.rotate;
+      else if (mode === "split") note.textContent = cuts.size ? `${cuts.size + 1} files. ${HOW.split}` : HOW.split;
+      else note.textContent = order.length < total ? `${order.length} of ${total} pages kept. ${HOW.order}` : HOW.order;
+    }
+
+    function watchCards() {
+      if (watch) watch.disconnect();
+      watch = new IntersectionObserver((seen) => {
+        seen.forEach((s) => { if (s.isIntersecting) want(Number(s.target.dataset.page)); });
+      }, { root: grid, rootMargin: "200px" });
+      grid.querySelectorAll("[data-page]").forEach((el) => { if (!thumbs.has(Number(el.dataset.page))) watch.observe(el); });
+    }
+
+    async function want(n) {
+      const first = Math.floor((n - 1) / GRID_BATCH) * GRID_BATCH + 1;
+      if (asked.has(first) || !file) return;
+      asked.add(first);
+      const mine = gen;
+      const reply = await api.page_thumbnails(file.path, first, GRID_BATCH, password && password.get() || null)
+        .catch(() => ({ error: "Paperboy couldn't show this PDF's pages" }));
+      if (mine !== gen) return;
+      if (reply.error) { asked.delete(first); note.textContent = reply.error; return; }
+      for (const t of reply.thumbs) thumbs.set(t.page, t);
+      for (const t of reply.thumbs) {
+        grid.querySelectorAll(`[data-page="${t.page}"] .pagegrid-pic`).forEach((old) => {
+          const fresh = picture(t.page);
+          old.replaceWith(fresh);
+        });
+      }
+    }
+
+    async function load() {
+      const f = linked.files()[0];
+      // Pages chosen for another PDF don't hold for this one (those typed before any was
+      // chosen do).
+      if (file && (!f || f.path !== file.path)) {
+        base.input.value = "";
+        base.input.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+      gen++;
+      thumbs = new Map(); asked = new Set(); picked = new Set(); order = []; cuts = new Set(); anchor = null;
+      if (watch) watch.disconnect();
+      file = f && f.kind === "pdf" ? f : null;
+      total = 0;
+      grid.replaceChildren();
+      box.hidden = !file;
+      if (!file) return;
+      const mine = gen;
+      let pages = file.pages;
+      if (!pages) {
+        note.textContent = "Type the password to see the pages.";
+        const reply = await api.page_thumbnails(file.path, 1, GRID_BATCH, password && password.get() || null)
+          .catch(() => ({ error: "Paperboy couldn't show this PDF's pages" }));
+        if (mine !== gen) return;
+        if (reply.error) { note.textContent = reply.error; return; }
+        pages = reply.pages;
+        asked.add(1);
+        for (const t of reply.thumbs) thumbs.set(t.page, t);
+      }
+      if (pages > GRID_MAX) { note.textContent = `This PDF has ${pages} pages: type them above.`; return; }
+      total = pages;
+      order = [...Array(total)].map((_, i) => i + 1);
+      read();
+      draw();
+    }
+    linked.changed(load);
+    if (password) password.input.addEventListener("change", load);
+    if (degrees) degrees.el.addEventListener("change", draw);
+    box.hidden = true;
+    load();
+    return base;
+  }
+
   // Review personal data's search and its results: Find asks Python to look (with the
   // screen's kinds, texts and pages), then each item found is listed, ticked, and shown
   // where it is on its page; clicking either unticks it. Sent: the search's token and
@@ -1181,6 +1467,7 @@
   function buildWidget(field, screen, built) {
     const linked = field.of ? built.find((w) => w.field.name === field.of) : null;
     const password = built.find((w) => w.field.kind === "password" && w.field.of === field.of);
+    if (field.grid) return pageGridWidget(field, linked, password, built);
     switch (field.kind) {
       case "file": return fileWidget(field);
       case "files": return filesWidget(field);
@@ -1216,7 +1503,7 @@
     if (!screen) return;
     const widgets = [];
     // Passwords go after the files they open, but are built first where a field reads them.
-    const reads = (f) => ["formvalues", "metadata", "areas", "findings"].includes(f.kind);
+    const reads = (f) => ["formvalues", "metadata", "areas", "findings"].includes(f.kind) || !!f.grid;
     const order = screen.fields.slice().sort((a, b) => reads(a) - reads(b));
     for (const f of order) widgets.push(buildWidget(f, screen, widgets));
     widgets.sort((a, b) => screen.fields.indexOf(a.field) - screen.fields.indexOf(b.field));

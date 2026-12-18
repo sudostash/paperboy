@@ -580,6 +580,7 @@ def test_only_the_apps_page_is_answered(api, doc):
     for call in (lambda: api.catalog(), lambda: api.file_info(str(doc)),
                  lambda: api.thumbnail(str(doc)), lambda: api.form_fields(str(doc)),
                  lambda: api.page_view(str(doc), 1),
+                 lambda: api.page_thumbnails(str(doc), 1, 2),
                  lambda: api.find_personal_data({"input_path": str(doc)}),
                  lambda: api.run("pdf_info", {"input_path": str(doc)}),
                  lambda: api.choose_files(), lambda: api.choose_save(),
@@ -923,6 +924,47 @@ def test_huge_pictures_get_no_preview(api, tmp_path, monkeypatch):
     pic = tmp_path / "big.png"
     Image.new("RGB", (20, 20)).save(pic)
     assert api.thumbnail(str(pic)) is None
+
+
+def test_page_thumbnails_for_the_page_grids(api, doc):
+    reply = api.page_thumbnails(str(doc), 2, 3)
+    assert reply["pages"] == 5 and [t["page"] for t in reply["thumbs"]] == [2, 3, 4]
+    first = reply["thumbs"][0]
+    assert first["image"].startswith("data:image/jpeg;base64,")
+    image = Image.open(io.BytesIO(base64.b64decode(first["image"].split(",", 1)[1])))
+    assert max(image.size) == A.GRID_PX and (first["width"], first["height"]) == image.size
+
+
+def test_page_thumbnails_that_cant_be_made_say_why(api, doc, make_encrypted, monkeypatch):
+    assert "At most 12" in api.page_thumbnails(str(doc), 1, 13)["error"]
+    locked = make_encrypted()
+    assert "error" in api.page_thumbnails(str(locked), 1, 1)
+    assert api.page_thumbnails(str(locked), 1, 1, "pw")["pages"] == 3
+    from paperboy.engine import render
+    monkeypatch.setattr(render, "page_thumbnails", mock.Mock(side_effect=RuntimeError("x")))
+    assert api.page_thumbnails(str(doc), 1, 1) == {"error": "Paperboy couldn't show this "
+                                                            "PDF's pages"}
+    api._updating = True
+    assert api.page_thumbnails(str(doc), 1, 1) == {"error": A.UPDATED}
+
+
+def test_a_page_without_a_thumbnail_is_sent_as_none(api, doc, monkeypatch):
+    from paperboy.engine import render
+    monkeypatch.setattr(render, "page_thumbnails", lambda *a: (
+        1, [{"page": 1, "image": None, "width": 0, "height": 0}]))
+    assert api.page_thumbnails(str(doc), 1, 1)["thumbs"] == [
+        {"page": 1, "image": None, "width": 0, "height": 0}]
+
+
+def test_page_grids_are_on_page_fields_of_a_pdf():
+    gridded = {(s.tool, f.name): f for s in C.SCREENS for f in s.fields if f.grid}
+    assert {k: f.grid for k, f in gridded.items()} == {
+        ("split_pdf", "ranges"): "split", ("extract_pages", "pages"): "pick",
+        ("rearrange_pages", "page_order"): "order", ("delete_pages", "pages"): "pick",
+        ("rotate_pages", "pages"): "rotate"}
+    for (tool, _), f in gridded.items():
+        assert f.grid in C.GRIDS and f.kind in ("pages", "text") and f.of == "input_path"
+        assert f.of in [g.name for g in C.by_tool()[tool].fields]
 
 
 # --------------------------------------------------------------------------- #

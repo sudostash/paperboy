@@ -133,6 +133,11 @@ programs the app looks for.
    says where it saved the file, with **Open** and **Show in Finder**; tools that read
    (search, text, tables, file information) show what they found, with **Copy** for text.
 
+To take pages out, reorder them, turn them or split a PDF, the page tools show the
+pages as pictures: click the ones you want (Shift-click for a run), drag them into a new
+order, or click between two pages to cut there. The page numbers are filled in for
+you, and you can still type them.
+
 To black something out, open **Redact** and drop the PDF: its pages appear, and you
 scroll through them, dragging a box over a name, a signature or a photo on any page. The
 view keeps count of which page you're on and which pages have boxes. Click **Redact**, and what's under the boxes is removed from the

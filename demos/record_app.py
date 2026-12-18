@@ -190,6 +190,17 @@ def play(page, folder: Path, pause: float) -> None:
     film.click("[aria-label='Move report.pdf up']")
     film.run()
 
+    # The report's pages rearranged on its pictures: the last page first.
+    film.click("#menu button[data-tool=rearrange_pages]")
+    film.click("[data-field=input_path] button:has-text('Choose…')")
+    page.wait_for_selector(".pagegrid .pagegrid-pic img")
+    page.locator(".pagegrid").scroll_into_view_if_needed()
+    film.wait(1)
+    film.click("[aria-label='Move page 3 earlier']")
+    film.click("[aria-label='Move page 3 earlier']")
+    film.wait(1)
+    film.run()
+
     # A proposal stamped DRAFT, found by searching the menu.
     film.type("#search", "watermark")
     film.click("#menu button[data-tool=add_watermark]")
@@ -259,6 +270,7 @@ def record(out: Path = OUT, headed: bool = False, pause: float = 1.0,
             [str(folder / n) for n in ("receipt-hotel.jpg", "receipt-taxi.jpg",
                                        "lease-photo.jpg")],
             [str(folder / n) for n in ("report.pdf", "invoice.pdf", "quote.pdf")],
+            [str(folder / "report.pdf")],
             [str(folder / "proposal.pdf")],
             [str(folder / "case-file.pdf")],
             [str(folder / "bank-statement.pdf")],

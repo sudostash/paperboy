@@ -81,6 +81,8 @@ class Field:
     advanced: bool = False     # under "More options"
     columns: tuple = ()        # rows: a Field per column
     empty: bool = False        # rows: an empty table is sent, as a list with nothing in it
+    grid: str = ""             # pages, text: chosen on a grid of the "of" PDF's pages too, as
+    #                            GRIDS says
 
 
 @dataclass(frozen=True)
@@ -93,6 +95,11 @@ class Screen:
     action: str = "Run"        # the button's label
     needs: str = ""            # what must be installed for it to work
     keywords: str = ""         # more words the menu's search finds it by
+
+
+# What a page grid does: pick pages, pick the pages to turn (shown turned), put them in a
+# new order, or cut between them.
+GRIDS = {"pick", "rotate", "order", "split"}
 
 
 # --- field builders ---------------------------------------------------------------------
@@ -122,8 +129,9 @@ def folder(label="Save into folder",
 
 
 def pages(label="Pages", help="Leave empty for every page.", required=False,
-          placeholder="e.g. 1-3, 7, 10-"):
-    return Field("pages", "pages", label, help, required=required, placeholder=placeholder)
+          placeholder="e.g. 1-3, 7, 10-", grid=""):
+    return Field("pages", "pages", label, help, required=required, placeholder=placeholder,
+                 of="input_path" if grid else "", grid=grid)
 
 
 def toggle(name, label, help="", advanced=False):
@@ -219,12 +227,13 @@ SCREENS: tuple[Screen, ...] = (
            "Cut a PDF into several files: one per page, or by the ranges you give.",
            (pdf(),
             Field("ranges", "text", "Ranges", "One file per range, separated by "
-                  "semicolons. Leave empty for a file per page.", placeholder="1-3; 4-6; 7-"),
+                  "semicolons. Leave empty for a file per page.", placeholder="1-3; 4-6; 7-",
+                  of="input_path", grid="split"),
             folder(), opens()),
            action="Split", keywords="separate cut"),
     Screen("extract_pages", "Extract pages", "Combine & split",
            "Save some of a PDF's pages as a new PDF.",
-           (pdf(), pages("Pages to keep", "", required=True), save(), opens()),
+           (pdf(), pages("Pages to keep", "", required=True, grid="pick"), save(), opens()),
            action="Extract", keywords="copy pick select"),
     Screen("interleave_pdfs", "Combine double-sided scans", "Combine & split",
            "Put the fronts and backs of a double-sided document, scanned one side at a "
@@ -243,13 +252,14 @@ SCREENS: tuple[Screen, ...] = (
            (pdf(),
             Field("page_order", "pages", "New order", "Pages you leave out are dropped, "
                   "unless you tick the option below.", required=True,
-                  placeholder="e.g. 3, 1, 2 or 5-1 or last, 1-4"),
+                  placeholder="e.g. 3, 1, 2 or 5-1 or last, 1-4", of="input_path",
+                  grid="order"),
             toggle("append_unlisted", "Keep the pages I left out, at the end"),
             save(), opens()),
            action="Rearrange", keywords="reorder order sort reverse"),
     Screen("delete_pages", "Delete pages", "Pages",
            "Remove pages from a PDF.",
-           (pdf(), pages("Pages to delete", "", required=True), save(), opens()),
+           (pdf(), pages("Pages to delete", "", required=True, grid="pick"), save(), opens()),
            action="Delete", keywords="remove drop"),
     Screen("rotate_pages", "Rotate pages", "Pages",
            "Turn pages clockwise.",
@@ -257,7 +267,7 @@ SCREENS: tuple[Screen, ...] = (
             Field("degrees", "choice", "Turn", required=True,
                   options=((90, "90° clockwise"), (180, "180°"),
                            (270, "90° anticlockwise"))),
-            pages(), save(), opens()),
+            pages(grid="rotate"), save(), opens()),
            action="Rotate", keywords="turn landscape portrait sideways upside"),
     Screen("insert_blank_pages", "Insert blank pages", "Pages",
            "Add blank pages after the pages you name.",
@@ -666,7 +676,8 @@ def by_tool() -> dict[str, Screen]:
 
 def _field_json(f: Field, defaults: dict) -> dict:
     out = {"name": f.name, "kind": f.kind, "label": f.label, "help": f.help,
-           "required": f.required, "advanced": f.advanced, "placeholder": f.placeholder}
+           "required": f.required, "advanced": f.advanced, "placeholder": f.placeholder,
+           "grid": f.grid}
     if f.options:
         out["options"] = [{"value": v, "label": label} for v, label in f.options]
     if f.accept:
@@ -698,5 +709,5 @@ def to_json(screen: Screen, fn) -> dict:
             "fields": [_field_json(f, defaults) for f in screen.fields]}
 
 
-__all__ = ["ACCEPT", "GROUPS", "KINDS", "LEFT_OUT", "NOUNS", "SCREENS", "SKIPPED", "Field",
+__all__ = ["ACCEPT", "GRIDS", "GROUPS", "KINDS", "LEFT_OUT", "NOUNS", "SCREENS", "SKIPPED", "Field",
            "Screen", "by_tool", "to_json"]

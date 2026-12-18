@@ -23,6 +23,8 @@ MAX_PIXELS = 40_000_000         # per image, about 6300 x 6300; bounds memory pe
 MAX_TOTAL_PIXELS = 400_000_000  # per render_pages call; bounds time and disk use
 VIEW_MAX_PAGES = 5
 VIEW_SIDE_RANGE = (200, 2000)
+THUMBS_MAX_PAGES = 12      # small pictures of pages per call (the app's page grids)
+THUMBS_SIDE_RANGE = (60, 400)
 BLANK_DPI = 50              # enough to see marks, cheap to render
 BLANK_MAX_SIDE = 1000       # bounds pixels per page whatever its size
 BLANK_THRESHOLD_RANGE = (0.0, 5.0)
@@ -321,6 +323,40 @@ def page_picture(path: Path, settings: Settings, page: int, max_side_px: int,
     image.save(buf, "PNG")
     return {"page": page, "total_pages": total, "width_px": image.width,
             "height_px": image.height, "box": box, "rotation": rotation}, buf.getvalue()
+
+
+def page_thumbnails(path: Path, settings: Settings, first: int, count: int,
+                    max_side_px: int, password: str | None = None) -> tuple[int, list[dict]]:
+    """Small pictures of pages *first* to *first* + *count* - 1 (those there are), each a
+    JPEG fitted so its long side is *max_side_px*, with its page number and size in
+    pixels; and the page count. For choosing pages by sight; viewing is display, which
+    PDF permissions always allow (as in :func:`view_pages`)."""
+    if not THUMBS_SIDE_RANGE[0] <= max_side_px <= THUMBS_SIDE_RANGE[1]:
+        raise PdfUserError(f"max_side_px must be between {THUMBS_SIDE_RANGE[0]} and "
+                           f"{THUMBS_SIDE_RANGE[1]}")
+    for name, value in (("first", first), ("count", count)):
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise PdfUserError(f"{name} must be a whole number from 1")
+    if count > THUMBS_MAX_PAGES:
+        raise PdfUserError(f"At most {THUMBS_MAX_PAGES} pages at a time")
+    data, total = _plain_copy(path.read_bytes(), settings, password, exporting=False)
+    shown = []
+    doc = _open(data)
+    try:
+        for i in range(first - 1, min(total, first - 1 + count)):
+            size = _page_size(doc, i)
+            if min(size) <= 0:
+                shown.append({"page": i + 1, "image": None, "width": 0, "height": 0})
+                continue
+            image = _render(doc, i, max_side_px * 1.02 / max(size))
+            image.thumbnail((max_side_px, max_side_px))
+            buf = io.BytesIO()
+            image.convert("RGB").save(buf, "JPEG", quality=80)
+            shown.append({"page": i + 1, "image": buf.getvalue(), "width": image.width,
+                          "height": image.height})
+    finally:
+        _close(doc)
+    return total, shown
 
 
 def find_blank_pages(
