@@ -485,6 +485,55 @@ def build_album(path: Path) -> Path:
     return path
 
 
+def build_bank_statement(path: Path) -> Path:
+    """A two-page bank statement from a made-up bank, with the account holder's name,
+    address, email, phone, account and card numbers on it: to be redacted before its
+    transactions go to an AI."""
+    c = canvas.Canvas(str(path), pagesize=letter)
+    c.setTitle("Harbor Savings statement - November")
+    width, height = letter
+    rows = [("Nov 02", "Grocery Market #114", "-82.17"), ("Nov 04", "Payroll deposit", "2,450.00"),
+            ("Nov 07", "City Water Utility", "-46.90"), ("Nov 11", "Coffee Corner", "-5.75"),
+            ("Nov 15", "Rent - Maple Court", "-1,350.00"), ("Nov 19", "Bookshop", "-23.40"),
+            ("Nov 23", "Fuel Stop 22", "-38.12"), ("Nov 28", "Interest", "0.84")]
+    for page in (1, 2):
+        c.setFillColor(ACCENT)
+        c.rect(0, height - 14, width, 14, stroke=0, fill=1)
+        c.setFillColor(INK)
+        c.setFont("Helvetica-Bold", 20)
+        c.drawString(72, height - 70, "Harbor Savings")
+        c.setFont("Helvetica", 10)
+        c.setFillColor(MUTED)
+        c.drawString(72, height - 86, f"Statement for November · page {page} of 2")
+        c.setFillColor(INK)
+        c.setFont("Helvetica", 11)
+        if page == 1:
+            lines = ["Jordan Rivera", "48 Lantern Street, Apt 5", "Springfield, IL 62704",
+                     "", "Account number: 7730 0412 5581", "Debit card: 4111 1111 1111 1111",
+                     "Email: jordan.rivera@example.com    Phone: (555) 013-7788"]
+            for n, line in enumerate(lines):
+                c.drawString(72, height - 130 - n * 17, line)
+            top = height - 280
+        else:
+            c.drawString(72, height - 130, "Questions? Jordan Rivera can call us on the "
+                                           "number on the back of the card.")
+            top = height - 170
+        c.setFont("Helvetica-Bold", 11)
+        for x, head in ((72, "Date"), (150, "Description"), (430, "Amount")):
+            c.drawString(x, top, head)
+        c.setStrokeColor(RULE)
+        c.line(72, top - 6, width - 72, top - 6)
+        c.setFont("Helvetica", 11)
+        for n, (day, what, amount) in enumerate(rows[(page - 1) * 4:page * 4]):
+            y = top - 26 - n * 20
+            c.drawString(72, y, day)
+            c.drawString(150, y, what)
+            c.drawRightString(500, y, amount)
+        c.showPage()
+    c.save()
+    return path
+
+
 def build_case_file(path: Path) -> Path:
     """A customer complaint file that names the customer, with their email, phone
     number and a scanned signature, and the depot's notes on a second page that name
@@ -1104,6 +1153,7 @@ BUILDERS = {"report.pdf": build_report, "scan.pdf": build_scan,
             "statement.pdf": build_statement, "contract-v1.pdf": build_contract_v1,
             "contract-v2.pdf": build_contract_v2, "taxes.pdf": build_taxes,
             "album.pdf": build_album, "case-file.pdf": build_case_file,
+            "bank-statement.pdf": build_bank_statement,
             "scanned-letter.pdf": build_scanned_letter, "minutes.pdf": build_minutes,
             "lease.pdf": build_lease, "handbook.pdf": build_handbook,
             "quote.pdf": build_quote, "receipt-taxi.jpg": build_receipt_taxi,
