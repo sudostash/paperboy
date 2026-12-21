@@ -13,11 +13,14 @@
   const LONG_TEXT = 280;          // characters from which a text result gets its own box
   const MAX_TABLE_ROWS = 300;
   const MAX_LIST = 30;
+  // What a saved workflow keeps besides its steps (Python's saved.OPTIONS).
+  const SAVED_OPTIONS = ["folder", "recursive", "output_dir", "stop_on_error", "overwrite"];
   const PROGRESS_EVERY_MS = 700;  // how often a running workflow is asked how far it's got
 
   let api = null;
   let catalog = null;
   let current = null;             // the screen showing: {screen, widgets, ...}
+  let viewing = null;             // a page that isn't a tool's, when one shows: "saved"
   let dropTarget = null;          // the field a file is being dragged over
   let uid = 0;
 
@@ -85,11 +88,21 @@
         shown++;
       }
     }
+    // Saved workflows aren't a tool, so they have a place of their own under Workflows.
+    if (words.every((w) => "my saved workflows run again".includes(w))) {
+      const first = menu.querySelector("button[data-tool=batch_process]");
+      const mine = h("button", { type: "button", "data-view": "saved", text: "My workflows",
+                                 "aria-current": viewing === "saved" ? "page" : null, onclick: showSaved });
+      if (first) first.after(mine);
+      else menu.append(h("h2", { text: "Workflows" }), mine);
+      shown++;
+    }
     if (!shown) menu.append(h("p", { class: "empty", text: "No tool matches." }));
   }
 
   function welcome() {
     current = null;
+    viewing = null;
     leaveUpdate();
     renderMenu(document.getElementById("search").value);
     const tiles = POPULAR.map((t) => catalog.screens.find((s) => s.tool === t))
@@ -245,6 +258,7 @@
       },
       files: () => (info && !info.error && !info.pending ? [info] : []),
       add: (paths) => set(paths[0]),
+      set: (path) => { if (typeof path === "string" && path) set(path); },
       refreshThumb: (password) => {
         const box = zone.querySelector(".thumb");
         if (box && info) loadThumb(box, info, password);
@@ -406,6 +420,7 @@
         if (typeof picked === "string" && picked) input.value = picked;
       } })), inputId);
     return { field, el: shell.el, error: shell.error,
+             set: (v) => { if (typeof v === "string") input.value = v; },
              get: () => (input.value.trim() ? input.value.trim() : undefined) };
   }
 
@@ -427,6 +442,10 @@
     const shell = fieldShell(field, input, inputId);
     return {
       field, el: shell.el, error: shell.error, input,
+      set(v) {
+        if (v === null || v === undefined) return;
+        input.value = Array.isArray(v) ? v.join(type === "lines" ? "\n" : ", ") : String(v);
+      },
       get() {
         const raw = input.value;
         if (type === "lines") {
@@ -471,6 +490,7 @@
     const shell = fieldShell(field, label, null);
     // Sent only when it differs from the tool's default, so the tool's own default holds.
     return { field, el: shell.el, error: shell.error, box,
+             set: (v) => { box.checked = v === true; },
              get: () => (box.checked === (field.default === true) ? undefined : box.checked) };
   }
 
@@ -488,6 +508,10 @@
     const shell = fieldShell(field, select, inputId);
     return {
       field, el: shell.el, error: shell.error, select,
+      set(v) {                        // a value this version doesn't offer leaves the choice as it is
+        const i = field.options.findIndex((o) => o.value === v);
+        if (i >= 0) select.value = String(i);
+      },
       get() {
         if (select.value === "") return undefined;
         const v = field.options[Number(select.value)].value;
@@ -559,6 +583,11 @@
     });
     const shell = fieldShell(field, h("div", { class: "margins" }, sides.map((s) => s.el)), null);
     return { field, el: shell.el, error: shell.error,
+             set(v) {
+               if (Array.isArray(v) && v.length === sides.length) {
+                 sides.forEach((s, i) => { s.input.value = String(v[i]); });
+               }
+             },
              get() {
                const nums = sides.map((s) => Number(s.input.value || 0));
                if (nums.some((n) => !Number.isFinite(n) || n < 0)) throw new Error("Margins are numbers, 0 or more");
@@ -600,6 +629,16 @@
       h("button", { type: "button", class: "btn small", text: "+ Add a row",
                     onclick: () => addRow().focus() })), null);
     return { field, el: shell.el, error: shell.error,
+             set(list) {
+               if (!Array.isArray(list)) return;
+               rows.length = 0;
+               body.replaceChildren();
+               for (const item of list.length ? list : [{}]) {
+                 addRow();
+                 const row = rows[rows.length - 1];
+                 for (const c of row.cells) if (item && item[c.col.name] !== undefined) c.w.set(item[c.col.name]);
+               }
+             },
              get() {
                const out = [];
                for (const row of rows) {
@@ -648,6 +687,10 @@
     }
     if (linked) linked.changed(load);   // a workflow's step has no file to read
     return { field, el: shell.el, error: shell.error,
+             set(v) {
+               if (!v || typeof v !== "object") return;
+               for (const i of inputs) if (typeof v[i.key] === "string") i.input.value = v[i.key];
+             },
              get() {
                const out = {};
                for (const i of inputs) {
@@ -1492,7 +1535,7 @@
 
     function add(tool) {
       const step = catalog.steps.find((s) => s.tool === tool);
-      if (!step || steps.length >= field.max) return;
+      if (!step || steps.length >= field.max) return null;
       const widgets = [];
       for (const f of step.fields) widgets.push(buildWidget(f, null, widgets));
       const main = widgets.filter((w) => !w.field.advanced).map((w) => w.el);
@@ -1523,6 +1566,7 @@
       steps.push(entry);
       render();
       shell.error(null);
+      return entry;
     }
     function move(entry, by) {
       const from = steps.indexOf(entry), to = from + by;
@@ -1544,6 +1588,19 @@
     }
     render();
     return { field, el: shell.el, error: shell.error,
+             // Steps as saved: those this version has no form for are left out.
+             set(saved) {
+               steps.length = 0;
+               let left = 0;
+               for (const item of Array.isArray(saved) ? saved : []) {
+                 const entry = item && add(item.tool);
+                 if (!entry) { left++; continue; }
+                 const args = item.args || {};
+                 for (const w of entry.widgets) if (w.set && args[w.field.name] !== undefined) w.set(args[w.field.name]);
+               }
+               render();
+               return left;
+             },
              get() {
                if (!steps.length) throw new Error("Add a step: choose a tool, then Add step");
                let ok = true;
@@ -1603,23 +1660,26 @@
 
   // --- a tool's screen ----------------------------------------------------------------
 
-  function show(tool) {
+  function show(tool, preset) {
     const screen = catalog.screens.find((s) => s.tool === tool);
     if (!screen) return;
+    viewing = null;
     const widgets = [];
     // Passwords go after the files they open, but are built first where a field reads them.
     const reads = (f) => ["formvalues", "metadata", "areas", "findings"].includes(f.kind) || !!f.grid;
     const order = screen.fields.slice().sort((a, b) => reads(a) - reads(b));
     for (const f of order) widgets.push(buildWidget(f, screen, widgets));
     widgets.sort((a, b) => screen.fields.indexOf(a.field) - screen.fields.indexOf(b.field));
-    current = { screen, widgets };
+    current = { screen, widgets, saved: null };
     leaveUpdate();
+    const left = preset ? applySaved(widgets, preset) : 0;
     renderMenu(document.getElementById("search").value);
 
     const main = widgets.filter((w) => !w.field.advanced).map((w) => w.el);
     const more = widgets.filter((w) => w.field.advanced).map((w) => w.el);
     const replaceId = id("replace");
     const replace = h("input", { type: "checkbox", id: replaceId });
+    if (preset && preset.options.overwrite) replace.checked = true;
     const runBtn = h("button", { type: "button", class: "btn primary", text: screen.action, onclick: run });
     const status = h("div", { class: "status", "aria-live": "polite" });
     current.replace = replace;
@@ -1631,8 +1691,10 @@
       h("h1", { text: screen.title }),
       h("p", { class: "summary", text: screen.summary }),
       screen.needs ? h("p", { class: "needs", text: `Needs ${screen.needs}.` }) : null,
+      preset ? savedNotice(preset, left) : null,
       h("div", { class: "card" }, main,
         more.length ? h("details", { class: "more" }, h("summary", { text: "More options" }), more) : null),
+      tool === "batch_process" ? savePanel() : null,
       h("div", { class: "actions" },
         screen.replaceable ? h("label", { class: "check", for: replaceId }, replace,
                                h("span", { text: "Replace files that already exist" })) : null,
@@ -1643,6 +1705,149 @@
     const mainEl = document.getElementById("main");
     mainEl.scrollTop = 0;
     mainEl.focus({ preventScroll: true });
+  }
+
+  // --- saved workflows --------------------------------------------------------------------
+  // A workflow's steps and options, kept on this computer by name (Python's saved.py).
+  // Opening one fills the builder in; passwords and chosen PDFs aren't kept.
+
+  // What a saved workflow holds, put into the builder's widgets; returns how many of its
+  // steps this version has no form for.
+  function applySaved(widgets, wf) {
+    let left = 0;
+    for (const w of widgets) {
+      const name = w.field.name;
+      if (name === "steps") left = w.set(wf.steps);
+      else if (SAVED_OPTIONS.includes(name)
+               && wf.options[name] !== undefined) w.set(wf.options[name]);
+    }
+    if (current) current.saved = { id: wf.id, name: wf.name };
+    return left;
+  }
+
+  function savedNotice(wf, left) {
+    const typed = wf.retype.length ? ` Type again the password for ${wf.retype.join(" and ")}: passwords aren't saved.` : "";
+    const lost = left ? ` ${left} of its steps can't be run by this version of Paperboy and were left out.` : "";
+    return h("div", { class: `callout ${left || wf.problem ? "warn" : "info"}`, role: "note", "data-saved-notice": "" },
+      h("strong", { text: `Saved workflow “${wf.name}”. ` }),
+      "Change what you like, then Save to keep the changes, or Run workflow." + typed + lost);
+  }
+
+  function savePanel() {
+    const nameId = id("workflow-name");
+    const name = h("input", { class: "input", id: nameId, type: "text", maxlength: "80",
+                              autocomplete: "off", value: current.saved ? current.saved.name : "" });
+    const say = h("div", { class: "save-status", role: "status", "aria-live": "polite" });
+    async function save(replace) {
+      const args = collect();
+      if (!args) { say.textContent = ""; return; }
+      const options = {};
+      for (const key of SAVED_OPTIONS) {
+        if (args[key] !== undefined) options[key] = args[key];
+      }
+      const buttons = [saveBtn, newBtn];
+      say.className = "save-status";
+      say.textContent = "";
+      buttons.forEach((b) => { b.disabled = true; });
+      const reply = await api.save_workflow(name.value, args.steps, options, replace).catch(() => ({ error: "Paperboy couldn't save it" }));
+      buttons.forEach((b) => { b.disabled = false; });
+      if (reply.error) {
+        say.className = "save-status bad";
+        say.textContent = reply.error;
+        return;
+      }
+      current.saved = { id: reply.saved.id, name: reply.saved.name };
+      name.value = reply.saved.name;
+      refresh();
+      say.className = "save-status";
+      say.replaceChildren(`Saved as “${reply.saved.name}”. `,
+        h("button", { type: "button", class: "link", text: "See My workflows", onclick: showSaved }),
+        reply.saved.retype.length ? ` Passwords aren't saved: you'll type the one for ${reply.saved.retype.join(" and ")} each time.` : "");
+    }
+    // Once a workflow is saved (or was opened), Save keeps changes to it; Save as new keeps another.
+    const saveBtn = h("button", { type: "button", class: "btn", "data-save": "",
+                                  onclick: () => save(current.saved ? current.saved.id : null) });
+    const newBtn = h("button", { type: "button", class: "btn", "data-save-new": "", text: "Save as new",
+                                 onclick: () => save(null) });
+    function refresh() {
+      saveBtn.textContent = current.saved ? "Save changes" : "Save workflow";
+      newBtn.hidden = !current.saved;
+    }
+    refresh();
+    return h("div", { class: "save-panel" },
+      h("label", { class: "label", for: nameId, text: "Save these steps to run again" }),
+      h("div", { class: "row" }, name, saveBtn, newBtn),
+      h("div", { class: "help", text: "Kept on this computer: the steps and their options, and the folder " +
+                                      "if you chose one. Passwords and PDFs you picked one by one aren't." }),
+      say);
+  }
+
+  // The list of saved workflows.
+  async function showSaved() {
+    viewing = "saved";
+    current = null;
+    leaveUpdate();
+    renderMenu(document.getElementById("search").value);
+    const screen = document.getElementById("screen");
+    const reply = await api.saved_workflows().catch(() => null);
+    if (viewing !== "saved") return;       // the user moved on
+    const title = (tool) => (catalog.steps.find((s) => s.tool === tool) || { title: tool }).title;
+    const body = !reply || reply.error
+      ? h("div", { class: "callout bad", text: reply && reply.error || "Paperboy couldn't read the saved workflows" })
+      : reply.workflows.length ? h("ul", { class: "workflow-list" }, reply.workflows.map((wf) => savedCard(wf, title, reply)))
+      : h("div", { class: "callout info" },
+          h("p", { text: "Nothing is saved yet. Build a workflow, give it a name under its steps and choose Save workflow; it will be here to run again." }),
+          h("button", { type: "button", class: "btn primary", text: "Build a workflow", onclick: () => show("batch_process") }));
+    screen.replaceChildren(h("div", { "data-page": "saved" },
+      h("h1", { text: "My workflows" }),
+      h("p", { class: "summary", text: "Workflows you saved, to run again on a folder of PDFs without building them again." }),
+      body,
+      reply && reply.unreadable ? h("p", { class: "muted", text: reply.unreadable === 1
+        ? "1 file in that folder couldn't be read as a workflow and was left as it is."
+        : `${reply.unreadable} files in that folder couldn't be read as workflows and were left as they are.` }) : null,
+      reply && reply.folder ? h("p", { class: "muted", text: `Kept in ${reply.folder}` }) : null));
+    const main = document.getElementById("main");
+    main.scrollTop = 0;
+    main.focus({ preventScroll: true });
+  }
+
+  function savedCard(wf, title, reply) {
+    const where = wf.options.folder
+      ? `${wf.options.folder}${wf.options.recursive ? " and its subfolders" : ""}` : null;
+    const card = h("li", { class: "workflow-card", "data-saved": wf.name });
+    function ask() {                         // deleting asks first, in place
+      const sure = h("span", { class: "row" },
+        h("span", { text: `Delete “${wf.name}”?` }),
+        h("button", { type: "button", class: "btn small danger", "data-confirm-delete": "", text: "Delete",
+                      onclick: async () => {
+                        const got = await api.delete_workflow(wf.id).catch(() => ({ error: "Paperboy couldn't delete it" }));
+                        if (got.error) { note.textContent = got.error; note.className = "bad"; actions.replaceChildren(...buttons); return; }
+                        showSaved();
+                      } }),
+        h("button", { type: "button", class: "btn small", text: "Keep it", onclick: () => actions.replaceChildren(...buttons) }));
+      actions.replaceChildren(sure);
+      sure.querySelector("button").focus();
+    }
+    const buttons = [
+      !wf.problem && wf.quick ? h("button", { type: "button", class: "btn primary small", "data-run": "",
+                                              text: "Run now", "aria-label": `Run ${wf.name} now`,
+                                              onclick: () => { show("batch_process", wf); run(); } }) : null,
+      h("button", { type: "button", class: "btn small", "data-open": "", text: "Open",
+                    "aria-label": `Open ${wf.name}`, onclick: () => show("batch_process", wf) }),
+      h("button", { type: "button", class: "btn small", "data-delete": "", text: "Delete",
+                    "aria-label": `Delete ${wf.name}`, onclick: ask }),
+    ].filter(Boolean);
+    const actions = h("div", { class: "row" }, buttons);
+    const note = h("div", { class: wf.problem ? "bad" : "muted",
+                            text: wf.problem || (wf.retype.length ? `You'll type the password for ${wf.retype.join(" and ")} when you run it.`
+                                                 : where ? "" : "Choose its PDFs when you run it.") });
+    card.append(h("div", { class: "workflow-main" },
+      h("strong", { text: wf.name }),
+      h("div", { class: "muted" }, wf.steps.map((s) => title(s.tool)).join(" → ")),
+      where ? h("div", { class: "muted", text: `Runs on ${where}${wf.options.overwrite ? ", replacing the results of earlier runs" : ""}` }) : null,
+      note.textContent ? note : null),
+      actions);
+    return card;
   }
 
   function collect() {
@@ -1943,6 +2148,7 @@
 
   function showUpdate() {
     current = null;
+    viewing = null;
     renderMenu(document.getElementById("search").value);
     document.getElementById("update-icon").setAttribute("aria-current", "page");
     const short = (commit) => String(commit || "").slice(0, 7);

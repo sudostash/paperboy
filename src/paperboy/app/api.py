@@ -12,6 +12,10 @@ the MCP server lists folders only inside PAPERBOY_ROOT, which keeps an AI to it,
 here the user picked the folder in the system's own dialog. (PAPERBOY_ROOT, if set,
 still holds.)
 
+A workflow the user saves is kept on this computer (saved.py): its steps and options,
+never a password. What comes back from disk is checked again, since a file there may
+have been edited by anything.
+
 Review personal data works as the MCP server's review page does: Python finds the data
 and keeps what it found; the page says only which of those items to redact, and the
 redaction is refused if the file or the search changed in between. A search is used
@@ -41,7 +45,7 @@ from pydantic_core import to_jsonable_python
 from .. import __version__
 from ..config import Settings
 from ..errors import PdfUserError
-from . import catalog
+from . import catalog, saved
 
 logger = logging.getLogger("paperboy.app")
 
@@ -59,6 +63,9 @@ WORKFLOW_WORDS = (
     ("a batch can process at most", "a workflow can run on at most"),
     (". Choose a smaller folder, or pass input_paths", ". Choose a smaller folder"),
     ("; choose a smaller folder or pass input_paths", "; choose a smaller folder"),
+    ("; pass overwrite=true to replace them, or choose another output_dir",
+     '; tick "Replace files that already exist" to replace them, or choose another folder '
+     "to save into"),
 )
 
 
@@ -120,7 +127,8 @@ class Api:
     """The methods the page calls. Each returns plain data; each failure the user can do
     something about comes back as {"error": message}, never as an exception."""
 
-    def __init__(self, settings: Settings | None = None, updater=None) -> None:
+    def __init__(self, settings: Settings | None = None, updater=None,
+                 workflows: Path | None = None) -> None:
         # The tools use the server's settings; the previews and file details the same.
         self._settings = settings or _server().SETTINGS
         self._window = None
@@ -134,6 +142,7 @@ class Api:
         self._offered: str | None = None  # the commit update_check last offered
         self._reviews: dict[str, dict] = {}   # token → a search for personal data
         self._progress: dict | None = None    # how far the running workflow has got
+        self._saved = saved.Store(workflows or saved.default_dir())   # saved workflows
 
     # --- set up by the window -------------------------------------------------------
 
@@ -151,12 +160,17 @@ class Api:
     def catalog(self) -> dict:
         server = _server()
         screens = [catalog.to_json(s, getattr(server, s.tool)) for s in catalog.SCREENS]
-        runnable = server._step_runners()
-        steps = [catalog.step_json(s, getattr(server, s.tool), s.tool in server.LAST_STEPS)
-                 for s in catalog.SCREENS
-                 if s.tool in runnable and s.tool not in catalog.STEP_LEFT_OUT]
         return {"version": __version__, "groups": list(catalog.GROUPS), "screens": screens,
-                "steps": steps}
+                "steps": list(self._steps().values())}
+
+    @staticmethod
+    def _steps() -> dict[str, dict]:
+        """The tools a workflow can run as steps, each as its form (catalog.step_json)."""
+        server = _server()
+        runnable = server._step_runners()
+        return {s.tool: catalog.step_json(s, getattr(server, s.tool), s.tool in server.LAST_STEPS)
+                for s in catalog.SCREENS
+                if s.tool in runnable and s.tool not in catalog.STEP_LEFT_OUT}
 
     @_own_page
     def file_info(self, path: str, password: str | None = None) -> dict:
@@ -430,6 +444,102 @@ class Api:
         when none is running."""
         with self._lock:
             return dict(self._progress) if self._progress else None
+
+    # --- saved workflows ----------------------------------------------------------------
+
+    @_own_page
+    def saved_workflows(self) -> dict:
+        """The workflows saved on this computer, by name, each as saved_workflow
+        describes it; how many files in their folder weren't workflows (unreadable);
+        and the folder."""
+        records, unreadable = self._saved.list()
+        known = self._steps()
+        return {"workflows": [self._described(r, known) for r in records],
+                "unreadable": unreadable, "folder": str(self._saved.directory)}
+
+    @_own_page
+    def save_workflow(self, name: str, steps: list, options: dict | None = None,
+                      replace: str | None = None) -> dict:
+        """Save a workflow under *name*, or (with the id of a saved one as *replace*)
+        replace that one. The steps are checked as a run checks them, and anything a
+        step sets as a password isn't kept. {"saved": the workflow} or {"error": why}."""
+        server = _server()
+        known = self._steps()
+        try:
+            if not isinstance(steps, list):
+                raise PdfUserError("Add a step: choose a tool, then Add step")
+            for n, step in enumerate(steps, 1):
+                tool = step.get("tool") if isinstance(step, dict) else None
+                if not isinstance(tool, str) or tool not in known:
+                    raise PdfUserError(f"Step {n}: {tool!r} can't be a step in a workflow"
+                                       if isinstance(tool, str) else f"Step {n} has no tool")
+                server._step_args(n, step, server._step_runners())
+            if (order := self._out_of_order(steps, known)):
+                raise PdfUserError(order)
+            kept = self._saved.save(name, self._without_secrets(steps, known), options, replace)
+        except (PdfUserError, server.ToolError) as exc:
+            return {"error": str(exc)}
+        return {"saved": self._described(kept, known)}
+
+    @_own_page
+    def delete_workflow(self, workflow_id: str) -> dict:
+        """Forget a saved workflow. {"deleted": true} or {"error": why}."""
+        try:
+            self._saved.delete(workflow_id)
+        except PdfUserError as exc:
+            return {"error": str(exc)}
+        return {"deleted": True}
+
+    @staticmethod
+    def _out_of_order(steps: list, known: dict) -> str | None:
+        """What's wrong with the order of steps (one that must come last, and doesn't)."""
+        for n, step in enumerate(steps[:-1], 1):
+            form = known.get(step["tool"])
+            if form and form["last"]:
+                return f"Step {n}: {form['title']} must be the last step"
+        return None
+
+    @staticmethod
+    def _secrets(step: dict, known: dict) -> set[str]:
+        """The names of the options of a step that are passwords it sets."""
+        form = known.get(step["tool"])
+        return {f["name"] for f in form["fields"] if f["kind"] == "newpassword"} if form else set()
+
+    def _without_secrets(self, steps: list, known: dict) -> list[dict]:
+        return [{"tool": s["tool"],
+                 "args": {k: v for k, v in (s.get("args") or {}).items()
+                          if k not in self._secrets(s, known)}} for s in steps]
+
+    def _described(self, record: dict, known: dict) -> dict:
+        """A saved workflow for the page: what's kept (less any password a file held), and
+        what to know about it: *problem* (why it can't run here, or None), *retype* (the
+        steps whose password must be typed again), and *quick* (it can run without being
+        opened: it has a folder and needs nothing typed)."""
+        steps, problem, retype, picture = [], None, [], False
+        for n, step in enumerate(record["steps"], 1):
+            form = known.get(step["tool"])
+            args = {k: v for k, v in step["args"].items() if k not in self._secrets(step, known)}
+            steps.append({"tool": step["tool"], "args": args})
+            if form is None:
+                problem = problem or (f"Step {n} uses {step['tool']}, which this version of "
+                                      "Paperboy can't run in a workflow")
+                continue
+            unknown = sorted(set(args) - {f["name"] for f in form["fields"]})
+            if unknown:
+                problem = problem or (f"Step {n} ({form['title']}) has options this version "
+                                      f"doesn't have: {', '.join(unknown)}")
+            if any(f["kind"] == "newpassword" and f["required"] for f in form["fields"]) \
+                    or form["password"]:
+                retype.append(form["title"])
+            # A picture chosen for a step is read as the workflow opens: not ready to run.
+            if any(f["kind"] == "file" and f["name"] in args for f in form["fields"]):
+                picture = True
+        problem = problem or self._out_of_order(steps, known)
+        return {"id": record["id"], "name": record["name"], "saved": record["saved"],
+                "steps": steps, "options": record["options"], "problem": problem,
+                "retype": retype,
+                "quick": (bool(record["options"].get("folder")) and not problem and not retype
+                          and not picture)}
 
     def _call(self, tool: str, args: dict) -> dict:
         server = _server()

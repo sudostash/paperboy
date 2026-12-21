@@ -8,6 +8,7 @@ runs it.
 """
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -139,7 +140,7 @@ def page_widths(pdf: Path) -> list[float]:
 def test_the_menu_lists_every_screen_by_group(app):
     assert app.inner_text("#menu h2 >> nth=0") == C.GROUPS[0].upper() or \
         app.inner_text("#menu h2 >> nth=0").lower() == C.GROUPS[0].lower()
-    assert app.locator("#menu button").count() == len(C.SCREENS)
+    assert app.locator("#menu button").count() == len(C.SCREENS) + 1      # and My workflows
     assert app.inner_text("#version").startswith("Version ")
     assert app.locator(".tiles button").count() == 10
     assert app.inner_text(".tiles button >> nth=0").startswith("Build a workflow")
@@ -2005,3 +2006,388 @@ def test_add_step_with_no_tool_chosen_does_nothing(app):
     app.click(".step-add button")
     assert app.locator(".step").count() == 0
     assert app.evaluate("document.activeElement.tagName") == "SELECT"
+
+
+# --- saved workflows ------------------------------------------------------------------------
+
+
+def open_saved(page):
+    page.click("#menu button[data-view=saved]")
+    page.wait_for_selector("#screen [data-page=saved] h1")
+
+
+def save_as(page, name, button="[data-save]"):
+    """Name what's built and save it; returns what the panel says."""
+    page.fill(".save-panel input", name)
+    page.click(f".save-panel {button}")
+    page.wait_for_selector(".save-status:not(:empty)")
+    return page.inner_text(".save-status")
+
+
+def kept(page) -> list[dict]:
+    return page.api.saved_workflows()["workflows"]
+
+
+def card(page, name):
+    return page.locator(f".workflow-card[data-saved='{name}']")
+
+
+def build_and_save(page, tmp_path, name="Month end", folder=True, recursive=False):
+    """A watermark and page numbers on a folder, saved."""
+    show(page, "batch_process")
+    if folder:
+        statements = tmp_path / "statements"
+        pdfs(statements, "jan.pdf", "feb.pdf")
+        page.api.picks.append(str(statements))
+        field(page, "folder").locator("button").click()
+        if recursive:
+            field(page, "recursive").locator("input").check()
+    step = add_step(page, "add_watermark")
+    step.locator("[data-field=text] input").fill("DRAFT")
+    add_step(page, "add_page_numbers")
+    return save_as(page, name)
+
+
+def test_a_built_workflow_is_saved_by_name_and_listed(app, tmp_path):
+    assert build_and_save(app, tmp_path, recursive=True) == "Saved as “Month end”. See My workflows"
+    [wf] = kept(app)
+    assert wf["name"] == "Month end"
+    assert [s["tool"] for s in wf["steps"]] == ["add_watermark", "add_page_numbers"]
+    assert wf["steps"][0]["args"]["text"] == "DRAFT"          # with the numbers the form shows
+    assert wf["options"] == {"folder": str(tmp_path / "statements"), "recursive": True}
+    app.click(".save-status .link")                       # its own link to the list
+    app.wait_for_selector("#screen [data-page=saved] h1")
+    assert app.inner_text("#screen h1") == "My workflows"
+    text = card(app, "Month end").inner_text()
+    assert "Add watermark → Add page numbers" in text
+    assert f"Runs on {tmp_path / 'statements'} and its subfolders" in text
+    assert app.locator("#menu button[data-view=saved]").get_attribute("aria-current") == "page"
+
+
+def test_my_workflows_has_its_place_under_workflows_in_the_menu(app):
+    # (headings are shown in capitals)
+    labels = [t.lower() for t in app.locator("#menu > *").all_inner_texts()]
+    assert labels[:3] == ["workflows", "build a workflow", "my workflows"]
+    app.fill("#search", "rotate")
+    assert app.locator("#menu button[data-view=saved]").count() == 0
+    app.fill("#search", "saved")
+    assert app.locator("#menu button[data-view=saved]").count() == 1
+    app.fill("#search", "my workflows")
+    assert app.locator("#menu button").all_inner_texts() == ["My workflows"]
+    assert [t.lower() for t in app.locator("#menu h2").all_inner_texts()] == ["workflows"]
+    app.fill("#search", "")
+
+
+def test_with_nothing_saved_the_list_says_how(app):
+    open_saved(app)
+    assert "Nothing is saved yet" in app.inner_text("#screen")
+    assert "Kept in" in app.inner_text("#screen")
+    app.click("#screen button:has-text('Build a workflow')")
+    app.wait_for_selector("#menu button[data-tool=batch_process][aria-current=page]")
+    assert app.locator("#menu button[data-view=saved][aria-current=page]").count() == 0
+
+
+def test_saving_needs_steps_and_a_name(app):
+    show(app, "batch_process")
+    app.click("[data-save]")
+    assert field(app, "steps").locator("> .error").inner_text() == \
+        "Add a step: choose a tool, then Add step"
+    add_step(app, "optimize_pdf")
+    assert save_as(app, "   ") == "Give the workflow a name"
+    assert kept(app) == []
+
+
+def test_a_name_already_taken_is_said_and_nothing_changes(app):
+    show(app, "batch_process")
+    add_step(app, "optimize_pdf")
+    assert save_as(app, "Twice").startswith("Saved as")
+    show(app, "batch_process")
+    add_step(app, "sanitize_pdf")
+    assert "already saved" in save_as(app, "twice")
+    assert [s["tool"] for s in kept(app)[0]["steps"]] == ["optimize_pdf"]
+
+
+def test_a_step_is_checked_before_it_is_saved(app):
+    show(app, "batch_process")
+    add_step(app, "delete_pages")                       # pages are required
+    app.fill(".save-panel input", "Incomplete")
+    app.click("[data-save]")
+    assert field(app, "steps").locator("> .error").inner_text() == "Check the steps above"
+    assert kept(app) == []
+
+
+def test_a_step_that_must_be_last_is_not_saved_out_of_order(app):
+    show(app, "batch_process")
+    lock = add_step(app, "encrypt_pdf")
+    for box in lock.locator("[data-field=user_password] input").all():
+        box.fill("secret")
+    add_step(app, "add_page_numbers")
+    app.fill(".save-panel input", "Backwards")
+    app.click("[data-save]")
+    assert field(app, "steps").locator("> .error").inner_text() == \
+        "Add a password must be the last step"
+    assert kept(app) == []
+
+
+def test_python_refusing_a_save_is_shown(app):
+    show(app, "batch_process")
+    add_step(app, "optimize_pdf")
+    app.api.save_workflow = lambda *a: {"error": "Paperboy couldn't save to its folder"}
+    assert save_as(app, "Nope") == "Paperboy couldn't save to its folder"
+    app.api.save_workflow = lambda *a: (_ for _ in ()).throw(RuntimeError("bridge down"))
+    app.click("[data-save]")
+    app.wait_for_function("document.querySelector('.save-status').textContent.includes('couldn')")
+    assert app.inner_text(".save-status") == "Paperboy couldn't save it"
+    assert app.locator("[data-save]").is_enabled()
+
+
+ROUND_TRIP = [
+    {"tool": "add_watermark", "args": {
+        "text": "DRAFT", "position": "top-left", "opacity": 0.5, "color": "red",
+        "layer": "under", "rotation": 30, "font_size": 40, "scale": 0.25, "pages": "1-2"}},
+    {"tool": "rotate_pages", "args": {"degrees": 270, "pages": "1,3"}},
+    {"tool": "crop_pages", "args": {"margins": [10, 20, 30, 40], "unit": "mm", "pages": "2",
+                                    "reset": True}},
+    {"tool": "redact_pdf", "args": {"texts": ["Jordan Rivera", "555-0100"],
+                                    "patterns": ["\\d{3}-\\d{2}"], "match_case": True,
+                                    "fill": "white", "rasterize": "never", "dpi": 200}},
+    {"tool": "insert_blank_pages", "args": {"after": [0, 3], "count": 2}},
+    {"tool": "set_metadata", "args": {"fields": {"title": "Statement", "author": "Me"}}},
+    {"tool": "set_outline", "args": {"entries": [{"title": "Intro", "page": 1, "level": 1},
+                                                 {"title": "Body", "page": 3, "level": 2}]}},
+    {"tool": "optimize_pdf", "args": {"target_size_mb": 2.5, "max_image_dpi": 120,
+                                      "compress": False, "linearize": False}},
+    {"tool": "add_page_numbers", "args": {"format": "{n}/{total}", "position": "top-right",
+                                          "start": 5, "pages": "2-", "font_size": 12,
+                                          "margin": 20, "color": "blue"}},
+]
+
+
+def test_a_saved_workflow_opens_with_every_option_as_it_was_saved(app, tmp_path):
+    folder = tmp_path / "in"
+    folder.mkdir()
+    options = {"folder": str(folder), "recursive": True, "output_dir": str(tmp_path / "out"),
+               "stop_on_error": True, "overwrite": True}
+    first = app.api.save_workflow("Everything", ROUND_TRIP, options)["saved"]
+    assert "error" not in first
+    open_saved(app)
+    card(app, "Everything").locator("[data-open]").click()
+    app.wait_for_selector(".step")
+    assert app.locator(".step").count() == len(ROUND_TRIP)
+    assert field(app, "folder").locator("input").input_value() == str(folder)
+    assert field(app, "recursive").locator("input").is_checked()
+    assert field(app, "output_dir").locator("input").input_value() == str(tmp_path / "out")
+    assert field(app, "stop_on_error").locator("input").is_checked()
+    assert app.locator(".actions input[type=checkbox]").is_checked()      # replace earlier results
+    # Saving it again, as a copy, says what the forms now hold: all of it, nothing lost.
+    assert save_as(app, "Copy", "[data-save-new]").startswith("Saved as “Copy”")
+    copy = next(w for w in kept(app) if w["name"] == "Copy")
+    assert copy["steps"] == first["steps"] == ROUND_TRIP
+    assert copy["options"] == options and copy["id"] != first["id"]
+
+
+def test_a_picture_chosen_for_a_step_is_reopened(app, tmp_path):
+    logo = tmp_path / "logo.png"
+    Image.new("RGB", (40, 20), "red").save(logo)
+    steps = [{"tool": "add_watermark", "args": {"image_path": str(logo)}}]
+    app.api.save_workflow("Logo", steps, {"folder": str(tmp_path)})
+    open_saved(app)
+    assert card(app, "Logo").locator("[data-run]").count() == 0       # opened first, to be seen
+    card(app, "Logo").locator("[data-open]").click()
+    app.wait_for_selector(".step .file .name")
+    assert app.inner_text(".step .file .name") == "logo.png"
+    assert save_as(app, "Logo too", "[data-save-new]").startswith("Saved as")
+    assert kept(app)[1]["steps"][0]["args"]["image_path"] == str(logo)
+
+
+def test_an_opened_workflow_says_so_and_saves_changes_to_itself(app, tmp_path):
+    build_and_save(app, tmp_path, "Original")
+    first = kept(app)[0]
+    show(app, "batch_process")                                       # a fresh builder
+    assert app.locator("[data-saved-notice]").count() == 0
+    assert app.inner_text("[data-save]") == "Save workflow"
+    assert app.locator("[data-save-new]").is_hidden()
+    assert app.input_value(".save-panel input") == ""
+    open_saved(app)
+    card(app, "Original").locator("[data-open]").click()
+    app.wait_for_selector("[data-saved-notice]")
+    assert "Saved workflow “Original”" in app.inner_text("[data-saved-notice]")
+    assert app.inner_text("[data-save]") == "Save changes"
+    assert app.input_value(".save-panel input") == "Original"
+    app.click(".step[data-step=add_page_numbers] .remove")
+    assert save_as(app, "Renamed").startswith("Saved as “Renamed”")
+    [again] = kept(app)
+    assert again["id"] == first["id"] and again["name"] == "Renamed"
+    assert [s["tool"] for s in again["steps"]] == ["add_watermark"]
+    assert save_as(app, "Renamed too", "[data-save-new]").startswith("Saved as")
+    assert sorted(w["name"] for w in kept(app)) == ["Renamed", "Renamed too"]
+    assert app.inner_text("[data-save]") == "Save changes"           # now on the new one
+    assert "already saved" in save_as(app, "Renamed")                # the other one's name
+
+
+def test_a_first_save_makes_the_next_one_a_change_not_a_duplicate(app):
+    show(app, "batch_process")
+    add_step(app, "optimize_pdf")
+    assert save_as(app, "Once").startswith("Saved as")
+    assert app.inner_text("[data-save]") == "Save changes"
+    assert app.locator("[data-save-new]").is_visible()
+    assert save_as(app, "Once").startswith("Saved as")
+    assert len(kept(app)) == 1
+
+
+def test_run_now_runs_a_saved_workflow_on_its_folder(app, tmp_path):
+    build_and_save(app, tmp_path, "Month end")
+    folder = tmp_path / "statements"
+    open_saved(app)
+    sent = sending(app)
+    card(app, "Month end").locator("[data-run]").click()
+    app.wait_for_selector(".status .callout", timeout=60_000)
+    out = app.inner_text(".status")
+    assert out.startswith("2 of 2 PDFs done") and str((folder / "processed").resolve()) in out
+    assert sorted(p.name for p in (folder / "processed").iterdir()) == ["feb.pdf", "jan.pdf"]
+    assert sent[-1]["folder"] == str(folder) and sent[-1]["steps"][0]["args"]["text"] == "DRAFT"
+    assert "Saved workflow “Month end”" in app.inner_text("[data-saved-notice]")
+
+
+def test_run_now_again_replaces_the_last_results_if_the_workflow_says_to(app, tmp_path):
+    folder = tmp_path / "statements"
+    pdfs(folder, "jan.pdf")
+    app.api.save_workflow("Keeps", [{"tool": "optimize_pdf"}], {"folder": str(folder)})
+    app.api.save_workflow("Replaces", [{"tool": "sanitize_pdf"}],
+                          {"folder": str(folder), "overwrite": True})
+    open_saved(app)
+    assert "replacing the results of earlier runs" in card(app, "Replaces").inner_text()
+    assert "replacing" not in card(app, "Keeps").inner_text()
+    for _ in range(2):
+        card(app, "Replaces").locator("[data-run]").click()
+        app.wait_for_selector(".status .callout.good", timeout=60_000)
+        assert app.inner_text(".status").startswith("1 of 1 PDF done")
+        open_saved(app)
+    card(app, "Keeps").locator("[data-run]").click()           # its folder now has results
+    app.wait_for_selector(".status .callout.bad")
+    assert "already exist" in app.inner_text(".status")
+
+
+def test_running_again_without_replacing_says_what_to_tick(app, tmp_path):
+    folder = tmp_path / "statements"
+    pdfs(folder, "jan.pdf")
+    wf = {"folder": str(folder)}
+    app.api.save_workflow("Once", [{"tool": "optimize_pdf"}], wf)
+    open_saved(app)
+    card(app, "Once").locator("[data-run]").click()
+    app.wait_for_selector(".status .callout.good", timeout=60_000)
+    open_saved(app)
+    card(app, "Once").locator("[data-run]").click()
+    app.wait_for_selector(".status .callout.bad")
+    said = app.inner_text(".status")
+    assert 'tick "Replace files that already exist" to replace them' in said
+    assert "overwrite=true" not in said and "output_dir" not in said
+
+
+def test_run_now_on_a_folder_that_has_gone_says_so(app, tmp_path):
+    app.api.save_workflow("Gone", [{"tool": "optimize_pdf"}], {"folder": str(tmp_path / "nope")})
+    open_saved(app)
+    card(app, "Gone").locator("[data-run]").click()
+    app.wait_for_selector(".status .callout")
+    assert app.locator(".status .callout.bad").count() == 1
+    assert str(tmp_path / "nope") in app.inner_text(".status")
+
+
+def test_a_workflow_without_a_folder_is_opened_not_run(app):
+    app.api.save_workflow("Pick", [{"tool": "optimize_pdf"}])
+    open_saved(app)
+    assert "Choose its PDFs when you run it" in card(app, "Pick").inner_text()
+    assert card(app, "Pick").locator("[data-run]").count() == 0
+    assert card(app, "Pick").locator("[data-open]").count() == 1
+
+
+def test_a_workflow_with_a_password_says_to_type_it_again(app, tmp_path):
+    show(app, "batch_process")
+    lock = add_step(app, "encrypt_pdf")
+    for box in lock.locator("[data-field=user_password] input").all():
+        box.fill("hunter2-secret")
+    app.api.picks.append(str(tmp_path))
+    field(app, "folder").locator("button").click()
+    said = save_as(app, "Locked")
+    assert "Passwords aren't saved" in said and "Add a password" in said
+    on_disk = (app.api._saved.directory / f"{kept(app)[0]['id']}.json").read_text()
+    assert "hunter2-secret" not in on_disk
+    open_saved(app)
+    assert "You'll type the password for Add a password" in card(app, "Locked").inner_text()
+    assert card(app, "Locked").locator("[data-run]").count() == 0
+    card(app, "Locked").locator("[data-open]").click()
+    app.wait_for_selector("[data-saved-notice]")
+    assert "Type again the password for Add a password" in app.inner_text("[data-saved-notice]")
+    assert app.locator(".step[data-step=encrypt_pdf] [data-field=user_password] input").first \
+        .input_value() == ""
+    app.click("button.primary")                       # run without typing it
+    assert app.locator(".step[data-step=encrypt_pdf] [data-field=user_password] .error").first \
+        .inner_text() == "Required"
+
+
+def test_deleting_asks_first(app):
+    app.api.save_workflow("Doomed", [{"tool": "optimize_pdf"}])
+    app.api.save_workflow("Safe", [{"tool": "sanitize_pdf"}])
+    open_saved(app)
+    card(app, "Doomed").locator("[data-delete]").click()
+    assert "Delete “Doomed”?" in card(app, "Doomed").inner_text()
+    assert app.evaluate("document.activeElement.hasAttribute('data-confirm-delete')")
+    card(app, "Doomed").locator("text=Keep it").click()
+    assert card(app, "Doomed").locator("[data-delete]").count() == 1 and len(kept(app)) == 2
+    card(app, "Doomed").locator("[data-delete]").click()
+    card(app, "Doomed").locator("[data-confirm-delete]").click()
+    app.wait_for_selector(".workflow-card[data-saved=Safe]")
+    assert card(app, "Doomed").count() == 0 and [w["name"] for w in kept(app)] == ["Safe"]
+
+
+def test_a_delete_that_fails_is_said_and_the_buttons_return(app):
+    app.api.save_workflow("Stuck", [{"tool": "optimize_pdf"}])
+    open_saved(app)
+    app.api.delete_workflow = lambda i: {"error": "Paperboy couldn't delete it"}
+    card(app, "Stuck").locator("[data-delete]").click()
+    card(app, "Stuck").locator("[data-confirm-delete]").click()
+    app.wait_for_function("document.querySelector('.workflow-main .bad')")
+    assert "Paperboy couldn't delete it" in card(app, "Stuck").inner_text()
+    assert card(app, "Stuck").locator("[data-open]").count() == 1
+
+
+def test_a_workflow_this_version_cannot_run_says_why_and_opens_without_the_step(app):
+    wf = {"format": "paperboy-workflow", "version": 1, "id": "a" * 32, "name": "From later",
+          "saved": "2026-12-20T10:00:00Z", "options": {"folder": "/f"},
+          "steps": [{"tool": "optimize_pdf", "args": {}}, {"tool": "from_the_future", "args": {}}]}
+    app.api._saved.directory.mkdir(parents=True)
+    (app.api._saved.directory / f"{'a' * 32}.json").write_text(json.dumps(wf))
+    (app.api._saved.directory / "junk.json").write_text("{")
+    (app.api._saved.directory / f"{'b' * 32}.json").write_text("[]")
+    open_saved(app)
+    text = card(app, "From later").inner_text()
+    assert "Step 2 uses from_the_future" in text
+    assert card(app, "From later").locator("[data-run]").count() == 0
+    assert "2 files in that folder couldn't be read as workflows" in app.inner_text("#screen")
+    card(app, "From later").locator("[data-open]").click()
+    app.wait_for_selector("[data-saved-notice]")
+    assert step_titles(app) == ["Make smaller"]
+    assert "1 of its steps can't be run" in app.inner_text("[data-saved-notice]")
+    assert app.locator("[data-saved-notice].warn").count() == 1
+
+
+def test_a_list_that_cannot_be_read_says_so(app):
+    app.api.saved_workflows = lambda: {"error": "no"}
+    open_saved(app)
+    assert app.inner_text("#screen .callout.bad") == "no"
+    app.api.saved_workflows = lambda: (_ for _ in ()).throw(RuntimeError("down"))
+    show(app, "optimize_pdf")
+    open_saved(app)
+    assert app.inner_text("#screen .callout.bad") == "Paperboy couldn't read the saved workflows"
+
+
+def test_leaving_the_list_before_it_loads_shows_the_new_screen(app):
+    # The list's answer is held back until the user has gone to another tool.
+    app.evaluate("() => { window.pywebview.api.saved_workflows = "
+                 "() => new Promise((resolve) => { window.__answer = resolve; }); }")
+    app.click("#menu button[data-view=saved]")
+    show(app, "optimize_pdf")
+    app.evaluate("() => window.__answer({workflows: [], unreadable: 0, folder: ''})")
+    app.wait_for_timeout(200)
+    assert app.inner_text("#screen h1") == "Make smaller"
+    assert app.locator("#screen [data-page=saved]").count() == 0
