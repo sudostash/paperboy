@@ -63,6 +63,16 @@ def test_linux_follows_xdg_config_home(monkeypatch, tmp_path):
     assert S.default_dir() == tmp_path / "cfg" / "paperboy" / "workflows"
 
 
+def test_with_no_home_folder_they_are_kept_in_the_temporary_folder(monkeypatch, tmp_path):
+    monkeypatch.delenv(S.ENV)
+
+    def no_home():
+        raise RuntimeError("Could not determine home directory")
+    monkeypatch.setattr(Path, "home", no_home)
+    monkeypatch.setattr(S.tempfile, "gettempdir", lambda: str(tmp_path))
+    assert S.default_dir() == tmp_path / "paperboy-workflows"
+
+
 def test_windows_uses_appdata(monkeypatch, tmp_path):
     monkeypatch.delenv(S.ENV)
     monkeypatch.setattr(sys, "platform", "win32")
@@ -199,10 +209,23 @@ def test_the_most_steps_are_allowed(store):
 @pytest.mark.parametrize("options", [
     "folder", ["folder"], {"colour": "red"}, {"folder": 5}, {"recursive": "yes"},
     {"stop_on_error": 1}, {"folder": "x" * (S.MAX_TEXT + 1)},
+    {"folder": "/Statements\x00/etc"}, {"output_dir": "out\nput"}, {"folder": "a\x7fb"},
 ])
 def test_options_that_arent_options_are_refused(store, options):
     with pytest.raises(PdfUserError):
         store.save("Bad", STEPS, options)
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), -float("inf")])
+def test_a_number_json_cannot_hold_is_refused_not_written(store, value):
+    with pytest.raises(PdfUserError, match="can't be saved"):
+        store.save("Odd", [{"tool": "optimize_pdf", "args": {"quality": value}}])
+    assert store.list() == ([], 0)
+
+
+def test_a_folder_with_spaces_and_accents_is_kept(store):
+    path = "/Users/me/Relevés 2026/Chase — card"
+    assert store.save("Ok", STEPS, {"folder": path})["options"] == {"folder": path}
 
 
 def test_a_workflow_too_big_for_a_file_is_refused(store):
@@ -349,28 +372,66 @@ def test_a_link_is_not_followed(store, tmp_path):
 
 def test_an_unreadable_file_is_counted(store, monkeypatch):
     path = put(store, f"{'a' * 32}.json", record())
-    real = Path.open
+    real = os.open
 
-    def refuse(self, *args, **kwargs):
-        if self == path:
+    def refuse(file, *args, **kwargs):
+        if Path(file) == path:
             raise PermissionError("no")
-        return real(self, *args, **kwargs)
-    monkeypatch.setattr(Path, "open", refuse)
+        return real(file, *args, **kwargs)
+    monkeypatch.setattr(os, "open", refuse)
     assert store.list() == ([], 1)
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="named pipes")
+def test_a_pipe_named_like_a_workflow_is_skipped_without_waiting(store):
+    store.directory.mkdir()
+    os.mkfifo(store.directory / f"{'f' * 32}.json")   # opening it to read would block
+    good = store.save("Good", STEPS)
+    result = []
+    reader = threading.Thread(target=lambda: result.append(store.list()), daemon=True)
+    reader.start()
+    reader.join(5)
+    assert result == [([good], 1)]
+
+
+def test_without_o_nofollow_a_link_is_still_refused(store, tmp_path, monkeypatch):
+    path = put(store, f"{'a' * 32}.json", record())
+    monkeypatch.setattr(S, "_NOFOLLOW", 0)
+    monkeypatch.setattr(Path, "is_symlink", lambda self: self == path)
+    assert store.list() == ([], 1)
+    monkeypatch.setattr(Path, "is_symlink", lambda self: False)
+    assert store.list()[0][0]["name"] == "Mine"
 
 
 def test_a_folder_that_cannot_be_listed_has_no_workflows(store, monkeypatch):
     store.save("There", STEPS)
-    monkeypatch.setattr(Path, "iterdir", lambda self: (_ for _ in ()).throw(PermissionError()))
+
+    def refuse(path):
+        raise PermissionError("no")
+    monkeypatch.setattr(os, "scandir", refuse)
     assert store.list() == ([], 0)
 
 
-def test_only_so_many_files_are_looked_at(store, monkeypatch):
+def test_only_so_many_entries_are_looked_at(store, monkeypatch):
     monkeypatch.setattr(S, "MAX_SCANNED", 2)
     for n in range(3):
         put(store, f"{n:032x}.json", record(id=f"{n:032x}", name=f"w{n}"))
     kept, skipped = store.list()
-    assert [r["name"] for r in kept] == ["w0", "w1"] and skipped == 0
+    assert len(kept) == 2 and skipped == 0          # which two is the folder's order
+
+
+def test_only_so_many_workflows_are_read(store, monkeypatch):
+    for n in range(3):
+        put(store, f"{n:032x}.json", record(id=f"{n:032x}", name=f"w{n}"))
+    monkeypatch.setattr(S, "MAX_SAVED", 2)
+    assert [r["name"] for r in store.list()[0]] == ["w0", "w1"]
+
+
+def test_json_files_not_named_as_workflows_are_counted_unread(store, monkeypatch):
+    put(store, "notes.json", record())
+    put(store, "x.json", b"{}")
+    monkeypatch.setattr(S.Store, "_read", lambda self, path: pytest.fail("read"))
+    assert store.list() == ([], 2)
 
 
 def test_check_returns_only_what_is_kept():

@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import stat
 import sys
 import tempfile
 import threading
@@ -32,9 +33,10 @@ MAX_NAME = 80              # characters in a name
 MAX_STEPS = 20             # as batch_process
 MAX_BYTES = 256 * 1024     # one file's size
 MAX_TEXT = 4096            # characters in a folder's path
-MAX_SCANNED = 500          # directory entries looked at when listing
+MAX_SCANNED = 5000         # directory entries looked at when listing
 ENV = "PAPERBOY_WORKFLOWS_DIR"   # puts them somewhere else (and keeps tests out of $HOME)
 _ID = re.compile(r"[0-9a-f]{32}")
+_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 # The options a workflow keeps, and the type of each.
 OPTIONS = {"folder": str, "recursive": bool, "output_dir": str, "stop_on_error": bool,
            "overwrite": bool}
@@ -45,7 +47,10 @@ def default_dir() -> Path:
     for an application's own data."""
     if os.environ.get(ENV):
         return Path(os.environ[ENV]).expanduser()
-    home = Path.home()
+    try:
+        home = Path.home()
+    except RuntimeError:          # no home folder to be found: keep them where they can be
+        return Path(tempfile.gettempdir()) / "paperboy-workflows"
     if sys.platform == "darwin":
         return home / "Library" / "Application Support" / "Paperboy" / "workflows"
     if sys.platform == "win32":
@@ -99,6 +104,8 @@ def _options(options) -> dict:
         if kind is str:
             if len(value) > MAX_TEXT:
                 raise PdfUserError(f"A workflow's {key!r} option is too long")
+            if any(ord(c) < 32 or c == "\x7f" for c in value):   # a NUL ends a path in C
+                raise PdfUserError(f"A workflow's {key!r} option has a control character")
             if not value.strip():
                 continue
         out[key] = value
@@ -135,11 +142,18 @@ class Store:
         return self.directory / f"{workflow_id}.json"
 
     def _read(self, path: Path) -> dict:
-        """One file: checked, or a PdfUserError (and never more than MAX_BYTES read)."""
+        """One file: checked, or a PdfUserError (and never more than MAX_BYTES read).
+        It is opened without following a link and without waiting (a pipe put there
+        would otherwise hold everything up), and it is what was opened that is checked
+        to be a plain file, not what the name was a moment before."""
         try:
-            if path.is_symlink() or not path.is_file():
+            if not _NOFOLLOW and path.is_symlink():   # no O_NOFOLLOW here (Windows)
                 raise PdfUserError("It isn't a plain file")
-            with path.open("rb") as f:
+            fd = os.open(path, os.O_RDONLY | _NOFOLLOW | getattr(os, "O_NONBLOCK", 0)
+                         | getattr(os, "O_BINARY", 0))
+            with os.fdopen(fd, "rb") as f:
+                if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                    raise PdfUserError("It isn't a plain file")
                 raw = f.read(MAX_BYTES + 1)
             if len(raw) > MAX_BYTES:
                 raise PdfUserError("It is too big to be a workflow")
@@ -155,16 +169,22 @@ class Store:
     def list(self) -> tuple[list[dict], int]:
         """The saved workflows by name, and how many files in the folder weren't
         readable ones (they are left where they are)."""
-        records, skipped = [], 0
+        records, skipped, names = [], 0, []
         try:
-            names = sorted(e.name for e in self.directory.iterdir()
-                           if e.name.endswith(".json"))[:MAX_SCANNED]
+            with os.scandir(self.directory) as entries:
+                for looked, entry in enumerate(entries, 1):
+                    if looked > MAX_SCANNED:          # a folder this full isn't ours
+                        break
+                    if not entry.name.endswith(".json"):
+                        continue
+                    if _ID.fullmatch(entry.name[:-5]):
+                        names.append(entry.name)
+                    else:                             # not named as a workflow is
+                        skipped += 1
         except OSError:               # no folder yet, or it can't be listed
             return [], 0
-        for name in names:
+        for name in sorted(names)[:MAX_SAVED]:
             try:
-                if not _ID.fullmatch(name[:-5]):
-                    raise PdfUserError("Its name isn't a workflow's")
                 records.append(self._read(self.directory / name))
             except PdfUserError:
                 skipped += 1
@@ -192,7 +212,11 @@ class Store:
                       "name": name,
                       "saved": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
                       "steps": steps, "options": options}
-            data = json.dumps(record, indent=2, ensure_ascii=False).encode("utf-8")
+            try:
+                data = json.dumps(record, indent=2, ensure_ascii=False,
+                                  allow_nan=False).encode("utf-8")
+            except ValueError:        # a number that isn't one (NaN) can't be in JSON
+                raise PdfUserError("This workflow holds a value that can't be saved") from None
             if len(data) > MAX_BYTES:
                 raise PdfUserError("This workflow is too big to save")
             self._write(self._path(record["id"]), data)
