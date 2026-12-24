@@ -474,6 +474,11 @@ class Api:
                     raise PdfUserError(f"Step {n}: {tool!r} can't be a step in a workflow"
                                        if isinstance(tool, str) else f"Step {n} has no tool")
                 server._step_args(n, step, server._step_runners())
+                fields = {f["name"] for f in known[tool]["fields"]}
+                unknown = sorted(set(step.get("args") or {}) - fields)
+                if unknown:      # as a saved one is described: it would open with a problem
+                    raise PdfUserError(f"Step {n} ({known[tool]['title']}): the app has no "
+                                       f"option {', '.join(unknown)}")
             if (order := self._out_of_order(steps, known)):
                 raise PdfUserError(order)
             kept = self._saved.save(name, self._without_secrets(steps, known), options, replace)
@@ -501,9 +506,12 @@ class Api:
 
     @staticmethod
     def _secrets(step: dict, known: dict) -> set[str]:
-        """The names of the options of a step that are passwords it sets."""
+        """The names of the options of a step that are passwords it sets, and those a
+        workflow sets for every step (a password among them), which a file may hold."""
         form = known.get(step["tool"])
-        return {f["name"] for f in form["fields"] if f["kind"] == "newpassword"} if form else set()
+        own = set(_server()._PIPELINE_OWN)
+        return own | ({f["name"] for f in form["fields"] if f["kind"] == "newpassword"}
+                      if form else set())
 
     def _without_secrets(self, steps: list, known: dict) -> list[dict]:
         return [{"tool": s["tool"],
@@ -514,7 +522,9 @@ class Api:
         """A saved workflow for the page: what's kept (less any password a file held), and
         what to know about it: *problem* (why it can't run here, or None), *retype* (the
         steps whose password must be typed again), and *quick* (it can run without being
-        opened: it has a folder and needs nothing typed)."""
+        opened: it has a folder, needs nothing typed, and doesn't replace files in a folder
+        of its own choosing, which the list wouldn't have asked about)."""
+        server = _server()
         steps, problem, retype, picture = [], None, [], False
         for n, step in enumerate(record["steps"], 1):
             form = known.get(step["tool"])
@@ -528,9 +538,16 @@ class Api:
             if unknown:
                 problem = problem or (f"Step {n} ({form['title']}) has options this version "
                                       f"doesn't have: {', '.join(unknown)}")
-            if any(f["kind"] == "newpassword" and f["required"] for f in form["fields"]) \
-                    or form["password"]:
+            needs_password = (any(f["kind"] == "newpassword" and f["required"]
+                                  for f in form["fields"]) or form["password"])
+            if needs_password:
                 retype.append(form["title"])
+            elif not unknown:    # as it would run: a value a file holds may not be one
+                try:
+                    server._step_args(n, {"tool": step["tool"], "args": args},
+                                      server._step_runners())
+                except server.ToolError as exc:
+                    problem = problem or str(exc)
             # A picture chosen for a step is read as the workflow opens: not ready to run.
             if any(f["kind"] == "file" and f["name"] in args for f in form["fields"]):
                 picture = True
@@ -539,7 +556,9 @@ class Api:
                 "steps": steps, "options": record["options"], "problem": problem,
                 "retype": retype,
                 "quick": (bool(record["options"].get("folder")) and not problem and not retype
-                          and not picture)}
+                          and not picture
+                          and not (record["options"].get("overwrite")
+                                   and record["options"].get("output_dir")))}
 
     def _call(self, tool: str, args: dict) -> dict:
         server = _server()

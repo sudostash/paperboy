@@ -192,7 +192,9 @@ list.
   `PAPERBOY_ROOT`.
 - **Save a workflow to run again:** under the steps, give it a name and click **Save
   workflow**. **My workflows** (under Workflows) lists what you've saved, each with its
-  steps and folder. **Run now** runs one on its folder in a click; **Open** puts it back
+  steps and folder, and the folder it saves into if that isn't the usual one. **Run now**
+  runs one on its folder in a click (not one that would replace files in a folder of its
+  own choosing: open that one to run it); **Open** puts it back
   in the builder to change (**Save changes** keeps the changes, **Save as new** keeps
   another), and **Delete** asks first. A workflow keeps its steps and their options, the
   folder (and whether to include its subfolders), where results go, *Stop at the first
@@ -508,8 +510,10 @@ All configuration is environment variables. Sensible defaults; nothing is requir
   or Linux, written to a temporary file and renamed into place. Passwords a step sets (Add a
   password) are dropped before saving, and one found in a file someone edited never
   reaches the page. Each file is checked again as it is read, as data from disk: a size
-  limit, strict types, no links followed, an unknown version, tool or option reported
-  rather than run, and a file that isn't right is counted and left alone. Running one is
+  limit, strict types, no links or pipes followed, no characters that don't print in a
+  folder, each step's options checked as a run would check them, an unknown version, tool
+  or option reported rather than run, and a file that isn't right is counted and left
+  alone (at most 100 are kept, counting those). Running one is
   `batch_process`, with all its own checks. What you typed into the steps (words to
   redact, say) is in the file in plain text.
 - **Protected stays protected.** Rotating, reordering, splitting, merging, optimizing,

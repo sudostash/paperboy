@@ -10,7 +10,8 @@ All notable changes to this project are documented here. The format follows
 - Saved workflows, in the app: name a workflow under its steps and **Save workflow**,
   and it's kept on this computer to run again. **My workflows**, under Workflows in the
   menu, lists them with their steps and folder: **Run now** runs one on its folder in a
-  click (when it has a folder and needs nothing typed), **Open** puts it back in the
+  click (when it has a folder, needs nothing typed, and doesn't replace files in a
+  folder to save into of its own: the list shows that folder), **Open** puts it back in the
   builder to change (**Save changes**, or **Save as new**), **Delete** asks first. A
   workflow keeps its steps and their options, the folder and its subfolders choice, the
   folder to save into, *Stop at the first PDF that fails* and *Replace files that
@@ -19,8 +20,10 @@ All notable changes to this project are documented here. The format follows
   says which; PDFs picked one by one aren't kept either. Each is a JSON file named by a
   random id in the app's data folder (`~/Library/Application Support/Paperboy/workflows`
   on a Mac, or `PAPERBOY_WORKFLOWS_DIR`), private to its user on a Mac or Linux, and
-  written atomically; whatever is read back is checked again, and a file that isn't right (or is
-  from a newer Paperboy, or names a tool this version lacks) is reported, never trusted.
+  written atomically; whatever is read back is checked again (no links or pipes followed,
+  each step's options as a run checks them, at most 100 files, counting unreadable ones),
+  and a file that isn't right (or is from a newer Paperboy, or names a tool this version
+  lacks) is reported, never trusted.
   New `paperboy.app.saved`, and `Api.saved_workflows`, `save_workflow` and
   `delete_workflow`. A workflow that would overwrite earlier results now says to tick
   *Replace files that already exist*, not `overwrite=true`.

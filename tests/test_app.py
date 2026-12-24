@@ -1636,6 +1636,41 @@ def test_a_password_in_a_file_someone_edited_never_reaches_the_page(api):
     assert wf["retype"] == ["Add a password"] and wf["problem"] is None
 
 
+@pytest.mark.parametrize("key", ["password", "current_password", "output_path"])
+def test_what_a_workflow_sets_for_every_step_never_reaches_the_page_from_a_file(api, key):
+    hand_written(api, "a" * 32, steps=[{"tool": "rotate_pages",
+                                        "args": {"degrees": 90, key: "SECRET"}}])
+    [wf] = api.saved_workflows()["workflows"]
+    assert wf["steps"][0]["args"] == {"degrees": 90} and "SECRET" not in json.dumps(wf)
+
+
+@pytest.mark.parametrize("args", [{"degrees": 90, "pages": [[1]]},
+                                  {"degrees": "ninety"}])
+def test_a_step_a_file_holds_is_checked_as_it_would_run(api, args):
+    hand_written(api, "a" * 32, steps=[{"tool": "rotate_pages", "args": args}])
+    [wf] = api.saved_workflows()["workflows"]
+    assert wf["problem"].startswith("Step 1 (rotate_pages): ") and wf["quick"] is False
+
+
+def test_a_step_the_app_has_no_option_for_is_not_saved(api):
+    steps = [{"tool": "redact_pdf", "args": {"texts": ["x"],
+                                             "areas": [{"page": 1, "rect": [0, 0, 9, 9]}]}}]
+    reply = api.save_workflow("Areas", steps, {"folder": "/f"})
+    assert reply["error"] == "Step 1 (Redact): the app has no option areas"
+    assert api.saved_workflows()["workflows"] == []
+
+
+@pytest.mark.parametrize("options, quick", [
+    ({"folder": "/f"}, True),
+    ({"folder": "/f", "overwrite": True}, True),             # its own results, beside the PDFs
+    ({"folder": "/f", "output_dir": "/o"}, True),            # a new file there is refused
+    ({"folder": "/f", "output_dir": "/o", "overwrite": True}, False),
+])
+def test_run_now_is_not_offered_for_replacing_files_in_another_folder(api, options, quick):
+    hand_written(api, "a" * 32, options=options)
+    assert api.saved_workflows()["workflows"][0]["quick"] is quick
+
+
 def test_a_file_that_isnt_a_workflow_is_counted_not_listed(api):
     hand_written(api, "a" * 32)
     hand_written(api, "b" * 32, version=99)

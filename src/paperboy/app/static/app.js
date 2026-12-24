@@ -1746,11 +1746,13 @@
         if (args[key] !== undefined) options[key] = args[key];
       }
       const buttons = [saveBtn, newBtn];
+      const here = current;                // the screen this panel is on
       say.className = "save-status";
       say.textContent = "";
       buttons.forEach((b) => { b.disabled = true; });
       const reply = await api.save_workflow(name.value, args.steps, options, replace).catch(() => ({ error: "Paperboy couldn't save it" }));
       buttons.forEach((b) => { b.disabled = false; });
+      if (current !== here) return;        // the user moved on: what's shown now isn't this
       if (reply.error) {
         say.className = "save-status bad";
         say.textContent = reply.error;
@@ -1844,7 +1846,9 @@
     card.append(h("div", { class: "workflow-main" },
       h("strong", { text: wf.name }),
       h("div", { class: "muted" }, wf.steps.map((s) => title(s.tool)).join(" → ")),
-      where ? h("div", { class: "muted", text: `Runs on ${where}${wf.options.overwrite ? ", replacing the results of earlier runs" : ""}` }) : null,
+      where ? h("div", { class: "muted", text: `Runs on ${where}${wf.options.overwrite && !wf.options.output_dir ? ", replacing the results of earlier runs" : ""}` }) : null,
+      wf.options.output_dir ? h("div", { class: "muted", "data-saves-into": "",
+                                         text: `Saves into ${wf.options.output_dir}${wf.options.overwrite ? ", replacing files already there: open it to run" : ""}` }) : null,
       note.textContent ? note : null),
       actions);
     return card;

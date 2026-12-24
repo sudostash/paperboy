@@ -162,7 +162,8 @@ If you'll do it again next month, name it first: type a name under the steps and
 **Save workflow**, and tick **Replace files that already exist** if it will run on the same
 folder again. It's kept under **My workflows**, in the menu under Workflows. There,
 **Run now** runs it on its folder in one click, and **Open** puts it back in the builder
-to change. Passwords aren't saved, so a workflow with **Add a password** asks you to
+to change. A workflow that saves into a folder of its own and replaces files there has
+no **Run now**: open it, look, then run it. Passwords aren't saved, so a workflow with **Add a password** asks you to
 type it again each time.
 
 When you run Paperboy from a copy of this repository, the app looks for a newer

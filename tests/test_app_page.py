@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import sys
+import time
 from pathlib import Path
 
 import pikepdf
@@ -2247,6 +2248,49 @@ def test_run_now_runs_a_saved_workflow_on_its_folder(app, tmp_path):
     assert sorted(p.name for p in (folder / "processed").iterdir()) == ["feb.pdf", "jan.pdf"]
     assert sent[-1]["folder"] == str(folder) and sent[-1]["steps"][0]["args"]["text"] == "DRAFT"
     assert "Saved workflow “Month end”" in app.inner_text("[data-saved-notice]")
+
+
+def test_a_save_that_lands_after_moving_on_leaves_the_new_workflow_alone(app):
+    show(app, "batch_process")
+    add_step(app, "repair_pdf")
+    app.evaluate("""() => {                  // hold the reply until the test lets it go
+        const real = window.__realSave = window.pywebview.api.save_workflow;
+        window.pywebview.api.save_workflow = (...a) => new Promise((done) => {
+            window.__release = () => done(real(...a)); });
+    }""")
+    app.fill(".save-panel input", "First")
+    app.click(".save-panel [data-save]")
+    show(app, "batch_process")              # a new workflow, before the reply
+    add_step(app, "flatten_pdf")
+    app.evaluate("() => window.__release()")
+    deadline = time.monotonic() + 10
+    while not kept(app) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert [w["name"] for w in kept(app)] == ["First"]
+    assert app.inner_text(".save-panel [data-save]") == "Save workflow"    # not "Save changes"
+    assert app.locator(".save-panel [data-save-new]").is_hidden()
+    assert app.inner_text(".save-status") == ""
+    app.evaluate("() => { window.pywebview.api.save_workflow = window.__realSave; }")
+    assert save_as(app, "Second").startswith("Saved as “Second”")
+    assert sorted((w["name"], w["steps"][0]["tool"]) for w in kept(app)) == [
+        ("First", "repair_pdf"), ("Second", "flatten_pdf")]
+
+
+def test_a_workflow_that_saves_elsewhere_says_where_and_replacing_there_needs_a_look(app, tmp_path):
+    folder, out = tmp_path / "in", tmp_path / "backup"
+    pdfs(folder, "report.pdf")
+    app.api.save_workflow("Elsewhere", [{"tool": "sanitize_pdf"}],
+                          {"folder": str(folder), "output_dir": str(out)})
+    app.api.save_workflow("Over there", [{"tool": "sanitize_pdf"}],
+                          {"folder": str(folder), "output_dir": str(out), "overwrite": True})
+    open_saved(app)
+    assert card(app, "Elsewhere").locator("[data-saves-into]").inner_text() == f"Saves into {out}"
+    assert card(app, "Elsewhere").locator("[data-run]").count() == 1
+    there = card(app, "Over there")
+    assert there.locator("[data-saves-into]").inner_text() == (
+        f"Saves into {out}, replacing files already there: open it to run")
+    assert "replacing the results of earlier runs" not in there.inner_text()
+    assert there.locator("[data-run]").count() == 0 and there.locator("[data-open]").count() == 1
 
 
 def test_run_now_again_replaces_the_last_results_if_the_workflow_says_to(app, tmp_path):

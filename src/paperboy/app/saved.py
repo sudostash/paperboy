@@ -10,6 +10,9 @@ A workflow keeps its steps and the options that go with them (the folder, whethe
 include its subfolders, where results go, whether to stop at the first failure, whether
 to replace the results of an earlier run). It
 never keeps a password, and the Api strips the ones a step sets before saving.
+
+Saves are one at a time within one app (a lock); two apps open on one folder at once
+could each save a workflow of the same name, shown twice, never a half-written file.
 """
 from __future__ import annotations
 
@@ -37,6 +40,7 @@ MAX_SCANNED = 5000         # directory entries looked at when listing
 ENV = "PAPERBOY_WORKFLOWS_DIR"   # puts them somewhere else (and keeps tests out of $HOME)
 _ID = re.compile(r"[0-9a-f]{32}")
 _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+_SAVED = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
 # The options a workflow keeps, and the type of each.
 OPTIONS = {"folder": str, "recursive": bool, "output_dir": str, "stop_on_error": bool,
            "overwrite": bool}
@@ -104,8 +108,9 @@ def _options(options) -> dict:
         if kind is str:
             if len(value) > MAX_TEXT:
                 raise PdfUserError(f"A workflow's {key!r} option is too long")
-            if any(ord(c) < 32 or c == "\x7f" for c in value):   # a NUL ends a path in C
-                raise PdfUserError(f"A workflow's {key!r} option has a control character")
+            if not value.isprintable():   # a NUL ends a path in C; U+202E reverses one
+                raise PdfUserError(f"A workflow's {key!r} option has a character that "
+                                   "doesn't print")
             if not value.strip():
                 continue
         out[key] = value
@@ -123,7 +128,7 @@ def check(record) -> dict:
     if not isinstance(record.get("id"), str) or not _ID.fullmatch(record["id"]):
         raise PdfUserError("Its id isn't right")
     saved = record.get("saved")
-    if not isinstance(saved, str) or len(saved) > 40:
+    if not isinstance(saved, str) or not _SAVED.fullmatch(saved):
         raise PdfUserError("Its date isn't right")
     return {"id": record["id"], "name": clean_name(record.get("name")), "saved": saved,
             "steps": _steps(record.get("steps")), "options": _options(record.get("options"))}
@@ -166,24 +171,33 @@ class Store:
             raise PdfUserError("Its id isn't its file's name")
         return record
 
+    def _names(self) -> tuple[list[str], int]:
+        """The files named as workflows are, sorted, and how many other .json files
+        there are. Raises OSError when the folder can't be listed."""
+        names, other = [], 0
+        with os.scandir(self.directory) as entries:
+            for looked, entry in enumerate(entries, 1):
+                if looked > MAX_SCANNED:          # a folder this full isn't ours
+                    break
+                if not entry.name.endswith(".json"):
+                    continue
+                if _ID.fullmatch(entry.name[:-5]):
+                    names.append(entry.name)
+                else:                             # not named as a workflow is
+                    other += 1
+        return sorted(names), other
+
     def list(self) -> tuple[list[dict], int]:
         """The saved workflows by name, and how many files in the folder weren't
-        readable ones (they are left where they are)."""
-        records, skipped, names = [], 0, []
+        readable ones (they are left where they are). Files past MAX_SAVED are counted
+        as not read, so none goes unmentioned."""
+        records = []
         try:
-            with os.scandir(self.directory) as entries:
-                for looked, entry in enumerate(entries, 1):
-                    if looked > MAX_SCANNED:          # a folder this full isn't ours
-                        break
-                    if not entry.name.endswith(".json"):
-                        continue
-                    if _ID.fullmatch(entry.name[:-5]):
-                        names.append(entry.name)
-                    else:                             # not named as a workflow is
-                        skipped += 1
+            names, skipped = self._names()
         except OSError:               # no folder yet, or it can't be listed
             return [], 0
-        for name in sorted(names)[:MAX_SAVED]:
+        skipped += max(0, len(names) - MAX_SAVED)
+        for name in names[:MAX_SAVED]:
             try:
                 records.append(self._read(self.directory / name))
             except PdfUserError:
@@ -205,8 +219,13 @@ class Store:
                    for r in kept):
                 raise PdfUserError(f"A workflow called {name!r} is already saved. "
                                    "Choose another name")
-            if replace is None and len(kept) >= MAX_SAVED:
-                raise PdfUserError(f"{MAX_SAVED} workflows are saved; delete one first")
+            try:          # every file named as a workflow counts, read or not
+                held = len(self._names()[0])
+            except OSError:
+                held = 0
+            if replace is None and held >= MAX_SAVED:
+                raise PdfUserError(f"{MAX_SAVED} workflows are kept (counting any that can't "
+                                   "be read); delete one first")
             record = {"format": FORMAT, "version": VERSION,
                       "id": replace or uuid.uuid4().hex,
                       "name": name,

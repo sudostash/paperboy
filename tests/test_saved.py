@@ -176,12 +176,42 @@ def test_replacing_cannot_take_another_workflows_name(store):
         store.save("first", STEPS, replace=second["id"])
 
 
+def test_a_file_that_cannot_be_read_still_counts_towards_the_limit(store, monkeypatch):
+    monkeypatch.setattr(S, "MAX_SAVED", 3)
+    store.save("w0", STEPS)
+    store.save("w1", STEPS)
+    put(store, f"{'0' * 32}.json", b"my own bad edit")
+    with pytest.raises(PdfUserError, match="counting any that can't be read"):
+        store.save("one too many", STEPS)
+    kept, skipped = store.list()
+    assert [r["name"] for r in kept] == ["w0", "w1"] and skipped == 1
+
+
+def test_files_past_the_limit_are_counted_not_hidden(store, monkeypatch):
+    for n in range(4):
+        put(store, f"{n:032x}.json", record(id=f"{n:032x}", name=f"w{n}"))
+    monkeypatch.setattr(S, "MAX_SAVED", 3)
+    kept, skipped = store.list()
+    assert [r["name"] for r in kept] == ["w0", "w1", "w2"] and skipped == 1
+
+
+def test_a_limit_check_on_a_folder_that_cannot_be_listed_lets_the_write_say_so(store, monkeypatch):
+    def refuse(path):
+        raise PermissionError("no")
+    monkeypatch.setattr(os, "scandir", refuse)
+    store.directory.parent.mkdir(exist_ok=True)
+    store.directory.write_text("a file where the folder should be")
+    with pytest.raises(PdfUserError, match="couldn't save"):
+        store.save("Nowhere", STEPS)
+
+
 def test_only_so_many_are_kept(store, monkeypatch):
     monkeypatch.setattr(S, "MAX_SAVED", 3)
     for n in range(3):
         store.save(f"w{n}", STEPS)
     with pytest.raises(PdfUserError, match="delete one first"):
         store.save("one too many", STEPS)
+    assert len(list(store.directory.iterdir())) == 3
     kept = store.list()[0][0]
     store.save("renamed", STEPS, replace=kept["id"])       # changing one is not adding
 
@@ -210,6 +240,7 @@ def test_the_most_steps_are_allowed(store):
     "folder", ["folder"], {"colour": "red"}, {"folder": 5}, {"recursive": "yes"},
     {"stop_on_error": 1}, {"folder": "x" * (S.MAX_TEXT + 1)},
     {"folder": "/Statements\x00/etc"}, {"output_dir": "out\nput"}, {"folder": "a\x7fb"},
+    {"folder": "/tmp/\u202efdp.exe"}, {"output_dir": "/a\u200bb"},     # reversing, invisible
 ])
 def test_options_that_arent_options_are_refused(store, options):
     with pytest.raises(PdfUserError):
@@ -339,6 +370,8 @@ def test_a_file_that_is_right_is_read(store):
     (f"{'a' * 32}.json", json.dumps(record(name="")).encode()),
     (f"{'a' * 32}.json", json.dumps(record(saved=5)).encode()),
     (f"{'a' * 32}.json", json.dumps(record(saved="x" * 41)).encode()),
+    (f"{'a' * 32}.json", json.dumps(record(saved="<b>\u202e")).encode()),
+    (f"{'a' * 32}.json", json.dumps(record(saved="2026-12-20 10:00:00")).encode()),
     (f"{'a' * 32}.json", json.dumps(record(steps=[])).encode()),
     (f"{'a' * 32}.json", json.dumps(record(options={"folder": 3})).encode()),
 ])
@@ -418,13 +451,6 @@ def test_only_so_many_entries_are_looked_at(store, monkeypatch):
         put(store, f"{n:032x}.json", record(id=f"{n:032x}", name=f"w{n}"))
     kept, skipped = store.list()
     assert len(kept) == 2 and skipped == 0          # which two is the folder's order
-
-
-def test_only_so_many_workflows_are_read(store, monkeypatch):
-    for n in range(3):
-        put(store, f"{n:032x}.json", record(id=f"{n:032x}", name=f"w{n}"))
-    monkeypatch.setattr(S, "MAX_SAVED", 2)
-    assert [r["name"] for r in store.list()[0]] == ["w0", "w1"]
 
 
 def test_json_files_not_named_as_workflows_are_counted_unread(store, monkeypatch):
