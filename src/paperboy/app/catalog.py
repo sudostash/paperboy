@@ -13,7 +13,7 @@ import inspect
 from dataclasses import dataclass
 
 # The menu's sections, in order.
-GROUPS = ("Create", "Combine & split", "Pages", "Edit", "Protect & privacy",
+GROUPS = ("Workflows", "Create", "Combine & split", "Pages", "Edit", "Protect & privacy",
           "Read & export", "Fix & archive", "Inspect")
 
 # Kinds of file a file field takes (the app's file picker filters on these, and the
@@ -47,7 +47,7 @@ NOUNS = {"pdf": ("a PDF", "PDFs"), "image": ("an image", "images"),
 #   text, longtext, number, integer, toggle
 #   choice      one of options; checks: any of options, as a list
 #   password    the password that opens the file field named by `of` (shown when that
-#               file is encrypted, or always if required)
+#               file is encrypted, or always if required or under "More options")
 #   newpassword a password to set, typed twice
 #   lines       one item per line: a list of strings
 #   integers    numbers separated by commas: a list of integers
@@ -57,9 +57,12 @@ NOUNS = {"pdf": ("a PDF", "PDFs"), "image": ("an image", "images"),
 #   formvalues  the PDF form's own fields, read from the file named by `of`: an object
 #   areas       boxes drawn on the pages of the PDF named by `of`: a list of
 #               {"page", "rect"}, each rect in the page's own coordinates
+#   steps       tools to run one after another, each with its own form (see step_json):
+#               a list of {"tool", "args"}
 KINDS = {"file", "files", "save", "folder", "pages", "text", "longtext", "number",
          "integer", "toggle", "choice", "checks", "password", "newpassword", "lines",
-         "integers", "margins", "rows", "metadata", "formvalues", "areas", "findings"}
+         "integers", "margins", "rows", "metadata", "formvalues", "areas", "findings",
+         "steps"}
 
 
 @dataclass(frozen=True)
@@ -169,6 +172,26 @@ MATCH = (toggle("match_case", "Match case", advanced=True),
 
 
 SCREENS: tuple[Screen, ...] = (
+    # --- Workflows ------------------------------------------------------------------
+    Screen("batch_process", "Build a workflow", "Workflows",
+           "Run several tools one after another on many PDFs at once: the ones you choose, "
+           "or every PDF in a folder. The originals aren't changed.",
+           (Field("input_paths", "files", "PDFs", "Drop them here, or choose a folder below "
+                  "instead.", accept="pdf"),
+            Field("folder", "folder", "Or every PDF in a folder",
+                  placeholder="A folder of PDFs"),
+            toggle("recursive", "Include the PDFs in its subfolders"),
+            Field("steps", "steps", "Steps", "Each PDF goes through them in order; only the "
+                  "result of the last is saved.", required=True, max=20),
+            Field("output_dir", "folder", "Save into folder", "Leave empty for a "
+                  "\"processed\" folder beside the PDFs. The results keep their names.",
+                  placeholder="A \"processed\" folder beside the PDFs"),
+            toggle("stop_on_error", "Stop at the first PDF that fails", advanced=True,
+                   help="Otherwise the rest still run, and each failure is listed."),
+            Field("password", "password", "Password", "Opens every PDF that needs one.",
+                  of="input_paths", advanced=True)),
+           action="Run workflow", keywords="batch pipeline automate many folder all steps "
+                                           "chain"),
     # --- Create ---------------------------------------------------------------------
     Screen("images_to_pdf", "Images to PDF", "Create",
            "Put pictures into one PDF, a page each, in the order you set.",
@@ -665,9 +688,17 @@ LEFT_OUT = {
     "translate_pdf": "for an AI translating a PDF",
     "view_pages": "shows pages to an AI; the app shows them itself",
     "list_pdfs": "lists PAPERBOY_ROOT for an AI; the app has file pickers",
-    "run_pipeline": "steps written as JSON, for an AI",
-    "batch_process": "steps written as JSON, for an AI",
+    "run_pipeline": "steps written as JSON, for an AI; Build a workflow does it for many",
 }
+
+# Tools a workflow can run that it doesn't offer as a step, and why.
+STEP_LEFT_OUT = {
+    "fill_form": "fills in a form from that form's own fields, so one PDF at a time",
+}
+# What a step's form leaves out: the workflow gives each step its file, where the result
+# goes and the password; and what is drawn or read from one PDF has no PDF to come from.
+STEP_OWN = {"input_path", "output_path", "password", "overwrite"}
+STEP_PER_FILE = {"save", "password", "areas", "formvalues", "findings"}
 
 
 def by_tool() -> dict[str, Screen]:
@@ -709,5 +740,20 @@ def to_json(screen: Screen, fn) -> dict:
             "fields": [_field_json(f, defaults) for f in screen.fields]}
 
 
-__all__ = ["ACCEPT", "GRIDS", "GROUPS", "KINDS", "LEFT_OUT", "NOUNS", "SCREENS", "SKIPPED", "Field",
-           "Screen", "by_tool", "to_json"]
+def step_json(screen: Screen, fn, last: bool = False) -> dict:
+    """A tool as a workflow's step: its screen's form, less what each PDF of the workflow
+    supplies (see STEP_OWN, STEP_PER_FILE), with pages typed (there's no one PDF to show
+    them from). *last*: it can only be the last step."""
+    out = to_json(screen, fn)
+    fields = [{**f, "grid": "", "of": ""} for f in out["fields"]
+              if f["name"] not in STEP_OWN and f["kind"] not in STEP_PER_FILE]
+    # A step that can't run without the password (removing it) takes the workflow's.
+    password = any(f.kind == "password" and f.required for f in screen.fields)
+    return {"tool": out["tool"], "title": out["title"], "group": out["group"],
+            "summary": out["summary"], "needs": out["needs"], "last": last,
+            "password": password, "fields": fields}
+
+
+__all__ = ["ACCEPT", "GRIDS", "GROUPS", "KINDS", "LEFT_OUT", "NOUNS", "SCREENS", "SKIPPED",
+           "STEP_LEFT_OUT", "STEP_OWN", "STEP_PER_FILE", "Field", "Screen", "by_tool",
+           "step_json", "to_json"]

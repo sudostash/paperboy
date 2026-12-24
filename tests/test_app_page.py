@@ -141,7 +141,8 @@ def test_the_menu_lists_every_screen_by_group(app):
         app.inner_text("#menu h2 >> nth=0").lower() == C.GROUPS[0].lower()
     assert app.locator("#menu button").count() == len(C.SCREENS)
     assert app.inner_text("#version").startswith("Version ")
-    assert app.locator(".tiles button").count() == 9
+    assert app.locator(".tiles button").count() == 10
+    assert app.inner_text(".tiles button >> nth=0").startswith("Build a workflow")
 
 
 def test_finding_a_tool(app):
@@ -1779,3 +1780,228 @@ def test_a_recheck_for_a_file_since_replaced_is_dropped(app, tmp_path):
     app.wait_for_timeout(900)
     assert note(app).count() == 1                                   # still the new file's
     assert "other.pdf" in field(app, "input_path").inner_text()
+
+
+# --------------------------------------------------------------------------- #
+# Workflows
+# --------------------------------------------------------------------------- #
+
+
+def add_step(page, tool):
+    page.select_option(".step-add select", tool)
+    page.click(".step-add button")
+    return page.locator(f".step[data-step={tool}]").last
+
+
+def step_titles(page):
+    return [s.split("\n")[1] for s in page.locator(".step .step-head").all_inner_texts()]
+
+
+def pdfs(folder: Path, *names) -> list[Path]:
+    folder.mkdir(parents=True, exist_ok=True)
+    return [letter(folder / n, 1) for n in names]
+
+
+def test_a_workflow_is_built_from_steps(app):
+    show(app, "batch_process")
+    assert app.inner_text("#menu h2 >> nth=0").lower() == "workflows"
+    options = app.locator(".step-add select option").all_inner_texts()
+    assert "Make smaller" in options and "Fill in a form" not in options
+    add_step(app, "sanitize_pdf")
+    add_step(app, "add_watermark")
+    add_step(app, "optimize_pdf")
+    assert step_titles(app) == ["Remove hidden data", "Add watermark", "Make smaller"]
+    assert app.locator(".step .num").all_inner_texts() == ["1", "2", "3"]
+    assert app.locator(".step").first.locator(".up").is_disabled()
+    assert app.locator(".step").last.locator(".down").is_disabled()
+    app.click(".step[data-step=optimize_pdf] .up")                      # up one
+    assert step_titles(app)[1:] == ["Make smaller", "Add watermark"]
+    assert app.evaluate("document.activeElement.className").startswith("icon-btn up")
+    app.click(".step[data-step=sanitize_pdf] .down")
+    assert step_titles(app)[:2] == ["Make smaller", "Remove hidden data"]
+    app.click(".step[data-step=sanitize_pdf] .remove")
+    assert step_titles(app) == ["Make smaller", "Add watermark"]
+    assert app.locator(".step .num").all_inner_texts() == ["1", "2"]
+
+
+def test_a_steps_form_is_its_tools_less_the_file(app):
+    show(app, "batch_process")
+    redact = add_step(app, "redact_pdf")
+    assert redact.locator("[data-field=texts]").count() == 1
+    assert redact.locator("[data-field=areas], [data-field=input_path], "
+                          "[data-field=output_path], [data-field=password]").count() == 0
+    rotate = add_step(app, "rotate_pages")
+    assert rotate.locator(".pagegrid").count() == 0
+    assert rotate.locator("[data-field=pages] input").is_visible()       # typed
+    assert add_step(app, "repair_pdf").inner_text().endswith("Nothing to choose: it runs as "
+                                                             "it is.")
+    unlock = add_step(app, "decrypt_pdf")
+    assert "uses the password under More options" in unlock.inner_text()
+    assert "Nothing to choose" not in unlock.inner_text()
+    ocr = add_step(app, "ocr_pdf")
+    assert ocr.locator(".needs").count() == 1
+
+
+def test_a_workflow_needs_a_step_and_each_steps_fields(app, tmp_path):
+    show(app, "batch_process")
+    drop(app, *pdfs(tmp_path, "a.pdf"))
+    app.wait_for_selector("#screen .file .detail:has-text('page')")
+    app.click("button.primary")
+    assert field(app, "steps").locator(".error").inner_text() == \
+        "Add a step: choose a tool, then Add step"
+    step = add_step(app, "delete_pages")
+    assert field(app, "steps").locator("> .error").is_hidden()          # added: forgotten
+    app.click("button.primary")
+    assert step.locator("[data-field=pages] .error").inner_text() == "Required"
+    assert field(app, "steps").locator("> .error").inner_text() == "Check the steps above"
+    assert app.locator(".status .callout").count() == 0                  # nothing ran
+
+
+def test_a_step_that_must_be_last_says_so(app, tmp_path):
+    show(app, "batch_process")
+    drop(app, *pdfs(tmp_path, "a.pdf"))
+    lock = add_step(app, "encrypt_pdf")
+    for box in lock.locator("[data-field=user_password] input").all():
+        box.fill("secret")
+    add_step(app, "add_page_numbers")
+    app.click("button.primary")
+    assert field(app, "steps").locator("> .error").inner_text() == \
+        "Add a password must be the last step"
+
+
+def test_a_workflow_runs_on_the_pdfs_chosen(app, tmp_path):
+    a, b = pdfs(tmp_path, "a.pdf", "b.pdf")
+    show(app, "batch_process")
+    drop(app, a, b)
+    app.wait_for_selector("#screen .file:nth-child(2) .detail:has-text('page')")
+    add_step(app, "add_watermark").locator("[data-field=text] input").fill("DRAFT")
+    add_step(app, "add_page_numbers")
+    sent = sending(app)
+    out = run(app)
+    assert sent[-1]["steps"][0] == {"tool": "add_watermark", "args": {
+        **sent[-1]["steps"][0]["args"], "text": "DRAFT"}}
+    assert sent[-1]["steps"][1]["tool"] == "add_page_numbers"
+    assert sent[-1]["input_paths"] == [str(a), str(b)] and "folder" not in sent[-1]
+    assert out.startswith("2 of 2 PDFs done")
+    assert app.locator(".workflow-files tbody tr").all_inner_texts() == [
+        "a.pdf\tSaved Open", "b.pdf\tSaved Open"]
+    app.click(".workflow-files button[aria-label='Open the result of b.pdf']")
+    assert app.api.shown[-1] == ("open", str((tmp_path / "processed" / "b.pdf").resolve()))
+    assert "DRAFT" in PdfReader(str(tmp_path / "processed" / "a.pdf")).pages[0].extract_text()
+
+
+def test_a_workflow_runs_on_a_folder(app, tmp_path):
+    folder = tmp_path / "statements"
+    pdfs(folder, "jan.pdf", "feb.pdf")
+    pdfs(folder / "old", "dec.pdf")
+    show(app, "batch_process")
+    app.api.picks.append(str(folder))
+    field(app, "folder").locator("button").click()
+    assert field(app, "folder").locator("input").input_value() == str(folder)
+    field(app, "recursive").locator("input").check()
+    add_step(app, "optimize_pdf")
+    sent = sending(app)
+    out = run(app)
+    assert sent[-1]["folder"] == str(folder) and sent[-1]["recursive"] is True
+    assert out.startswith("3 of 3 PDFs done")
+    assert str((folder / "processed").resolve()) in out
+    assert (folder / "processed" / "old" / "dec.pdf").exists()
+
+
+def test_a_workflow_lists_each_pdf_that_failed(app, tmp_path):
+    good, = pdfs(tmp_path, "good.pdf")
+    bad = tmp_path / "bad.pdf"
+    bad.write_bytes(b"%PDF-1.4 not really")
+    show(app, "batch_process")
+    drop(app, good, bad)
+    app.wait_for_selector("#screen .file:nth-child(2)")
+    add_step(app, "repair_pdf")
+    out = run(app)
+    assert out.startswith("1 of 2 PDFs done, 1 failed")
+    assert app.locator(".status .callout.warn").count() == 1
+    assert app.locator(".workflow-files tr[data-status=failed] .bad").count() == 1
+
+
+def test_a_workflow_stopped_at_a_failure_says_so(app, tmp_path):
+    bad = tmp_path / "bad.pdf"
+    bad.write_bytes(b"%PDF-1.4 not really")
+    good, = pdfs(tmp_path, "good.pdf")
+    show(app, "batch_process")
+    drop(app, bad, good)
+    app.wait_for_selector("#screen .file:nth-child(2)")
+    add_step(app, "repair_pdf")
+    app.click("#screen details.more > summary")
+    field(app, "stop_on_error").locator("input").check()
+    out = run(app)
+    assert out.startswith("0 of 2 PDFs done, 1 failed, 1 not run")
+    assert "(stop_on_error), so the rest weren't run." in out
+    assert app.locator(".workflow-files tr[data-status=not_run]").inner_text() == \
+        "good.pdf\tNot run"
+
+
+def test_a_workflow_says_how_far_it_has_got(app, tmp_path):
+    show(app, "batch_process")
+    drop(app, *pdfs(tmp_path, "a.pdf"))
+    add_step(app, "repair_pdf")
+    app.evaluate("""() => {
+        window.pywebview.api.workflow_progress = () =>
+            Promise.resolve({done: 1, total: 3, message: '2 of 3: \u201cb.pdf\u201d'});
+        window.pywebview.api.run = () => new Promise(() => {}); }""")   # still running
+    app.click("button.primary")
+    app.wait_for_selector(".working.workflow span:has-text('2 of 3')")
+    bar = app.locator(".working.workflow progress")
+    assert bar.get_attribute("max") == "3" and app.evaluate(
+        "document.querySelector('.working.workflow progress').value") == 1
+    assert app.locator("button.primary").is_disabled()
+
+
+def test_a_finished_workflows_progress_says_it_is_finishing(app, tmp_path):
+    show(app, "batch_process")
+    drop(app, *pdfs(tmp_path, "a.pdf"))
+    add_step(app, "repair_pdf")
+    app.evaluate("""() => {
+        window.pywebview.api.workflow_progress = () =>
+            Promise.resolve({done: 3, total: 3, message: 'Done'});
+        window.pywebview.api.run = () => new Promise(() => {}); }""")
+    app.click("button.primary")
+    app.wait_for_selector(".working.workflow span:has-text('Finishing…')")
+
+
+def test_a_workflows_password_is_under_more_options(app, tmp_path):
+    show(app, "batch_process")
+    pw = field(app, "password")
+    assert pw.locator("xpath=ancestor::details").count() == 1
+    app.click("#screen details.more > summary")
+    assert pw.is_visible()                                   # no files read yet: still there
+
+
+def test_a_metadata_step_sends_what_is_typed(app, tmp_path):
+    show(app, "batch_process")
+    drop(app, *pdfs(tmp_path, "a.pdf"))
+    meta = add_step(app, "set_metadata")
+    meta.locator("input").first.fill("Statement")
+    sent = sending(app)
+    run(app)
+    assert sent[-1]["steps"] == [{"tool": "set_metadata",
+                                  "args": {"fields": {"title": "Statement"}}}]
+
+
+def test_a_workflow_holds_at_most_its_steps(app):
+    show(app, "batch_process")
+    limit = next(f for f in next(s for s in app.api.catalog()["screens"]
+                                 if s["tool"] == "batch_process")["fields"]
+                 if f["name"] == "steps")["max"]
+    for _ in range(limit):
+        add_step(app, "repair_pdf")
+    assert app.locator(".step").count() == limit
+    assert app.locator(".step-add button").is_disabled()
+    assert app.locator(".step-add select").is_disabled()
+    app.click(".step >> nth=0 >> .remove")
+    assert app.locator(".step-add button").is_enabled()
+
+
+def test_add_step_with_no_tool_chosen_does_nothing(app):
+    show(app, "batch_process")
+    app.click(".step-add button")
+    assert app.locator(".step").count() == 0
+    assert app.evaluate("document.activeElement.tagName") == "SELECT"

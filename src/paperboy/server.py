@@ -6,6 +6,7 @@ future streamable-HTTP transport can import the same engine unchanged.
 """
 
 import base64
+import dataclasses
 import functools
 import hashlib
 import inspect
@@ -388,6 +389,9 @@ async def _resolve_passwords(ctx, kwargs: dict, tool: str = "") -> str | None:
 _PROGRESS: ContextVar = ContextVar("paperboy_progress", default=None)
 # The files a batch's typed passwords were given for: the batch runs only on those.
 _BATCH_BOUND: ContextVar[str | None] = ContextVar("paperboy_batch_bound", default=None)
+# A folder a batch may list instead of PAPERBOY_ROOT: set by the app for the folder its
+# user chose in the system's dialog (an AI's calls never set it).
+_LIST_ROOT: ContextVar[Path | None] = ContextVar("paperboy_list_root", default=None)
 
 
 def _report(ctx, done: int, total: int, message: str) -> None:
@@ -2109,6 +2113,10 @@ PIPELINE_TIME_LIMIT_S = 300  # checked between steps; each step has its own limi
 # Arguments a pipeline supplies itself: the file each step reads and writes, and the
 # password that opens it.
 _PIPELINE_OWN = {"input_path", "output_path", "password", "overwrite", "current_password"}
+# Steps that must come last: later steps would open an encrypted result with the new
+# password and re-encrypt it, losing the owner password; or change a PDF/A, leaving a
+# file that claims to be PDF/A but isn't.
+LAST_STEPS = ("encrypt_pdf", "convert_to_pdfa")
 
 
 def _step_runners() -> dict:
@@ -2248,13 +2256,8 @@ def _publish(made, out, overwrite: bool) -> None:
 def _check_plan(plan: list) -> None:
     """The rules on the order of a pipeline's steps, and that a watermark image exists."""
     for n, (tool, args) in enumerate(plan, 1):
-        if tool == "encrypt_pdf" and n != len(plan):
-            # Later steps would open it with the new password and re-encrypt it, and
-            # the owner password given here would be lost.
-            raise ToolError(f"Step {n}: encrypt_pdf must be the last step")
-        if tool == "convert_to_pdfa" and n != len(plan):
-            # Any later change would leave a file that claims to be PDF/A but isn't.
-            raise ToolError(f"Step {n}: convert_to_pdfa must be the last step")
+        if tool in LAST_STEPS and n != len(plan):
+            raise ToolError(f"Step {n}: {tool} must be the last step")
         if tool == "add_watermark" and args.get("image_path"):
             try:  # a missing image must stop the run before step 1, not at this step
                 require_input(args["image_path"], SETTINGS)
@@ -2365,7 +2368,9 @@ def _batch_files(folder, input_paths, recursive: bool, limit: int = BATCH_MAX_FI
         raise PdfUserError("Give either folder or input_paths")
     if folder is not None:
         base = resolve(folder, SETTINGS)
-        listed = engine.list_pdfs(SETTINGS, base, recursive, MAX_LISTED)
+        chosen = _LIST_ROOT.get()
+        settings = SETTINGS if chosen is None else dataclasses.replace(SETTINGS, root=chosen)
+        listed = engine.list_pdfs(settings, base, recursive, MAX_LISTED)
         if listed["truncated"]:
             raise PdfUserError(f"Couldn't list every PDF in {base} (too many files or "
                                "folders); choose a smaller folder or pass input_paths")
