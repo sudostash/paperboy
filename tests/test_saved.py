@@ -1,0 +1,465 @@
+"""Saved workflows' storage (paperboy.app.saved): what is kept, what is refused, and
+what is done with files on disk that aren't right."""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import threading
+from pathlib import Path
+
+import pytest
+
+from paperboy.app import saved as S
+from paperboy.errors import PdfUserError
+
+STEPS = [{"tool": "sanitize_pdf", "args": {}},
+         {"tool": "add_watermark", "args": {"text": "DRAFT"}}]
+
+
+@pytest.fixture
+def store(tmp_path) -> S.Store:
+    return S.Store(tmp_path / "kept")
+
+
+def put(store: S.Store, name: str, content) -> Path:
+    """A file in the store's folder as another program might have left it."""
+    store.directory.mkdir(parents=True, exist_ok=True)
+    path = store.directory / name
+    path.write_bytes(content if isinstance(content, bytes) else json.dumps(content).encode())
+    return path
+
+
+def record(**changes) -> dict:
+    base = {"format": S.FORMAT, "version": S.VERSION, "id": "a" * 32, "name": "Mine",
+            "saved": "2026-12-20T10:00:00Z", "steps": STEPS, "options": {}}
+    return {**base, **changes}
+
+
+# --- where they are kept ----------------------------------------------------------------
+
+
+def test_the_folder_can_be_chosen_by_the_environment(monkeypatch, tmp_path):
+    monkeypatch.setenv(S.ENV, str(tmp_path / "elsewhere"))
+    assert S.default_dir() == tmp_path / "elsewhere"
+
+
+@pytest.mark.parametrize("platform, tail", [
+    ("darwin", ("Library", "Application Support", "Paperboy", "workflows")),
+    ("linux", (".config", "paperboy", "workflows")),
+])
+def test_the_default_folder_is_the_platforms_own(monkeypatch, tmp_path, platform, tail):
+    monkeypatch.delenv(S.ENV)
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(sys, "platform", platform)
+    assert S.default_dir() == tmp_path.joinpath(*tail)
+
+
+def test_linux_follows_xdg_config_home(monkeypatch, tmp_path):
+    monkeypatch.delenv(S.ENV)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert S.default_dir() == tmp_path / "cfg" / "paperboy" / "workflows"
+
+
+def test_with_no_home_folder_they_are_kept_in_the_temporary_folder(monkeypatch, tmp_path):
+    monkeypatch.delenv(S.ENV)
+
+    def no_home():
+        raise RuntimeError("Could not determine home directory")
+    monkeypatch.setattr(Path, "home", no_home)
+    monkeypatch.setattr(S.tempfile, "gettempdir", lambda: str(tmp_path))
+    assert S.default_dir() == tmp_path / "paperboy-workflows"
+
+
+def test_windows_uses_appdata(monkeypatch, tmp_path):
+    monkeypatch.delenv(S.ENV)
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setenv("APPDATA", str(tmp_path / "roaming"))
+    assert S.default_dir() == tmp_path / "roaming" / "Paperboy" / "workflows"
+    monkeypatch.delenv("APPDATA")
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    assert S.default_dir() == tmp_path / "AppData" / "Roaming" / "Paperboy" / "workflows"
+
+
+# --- names ------------------------------------------------------------------------------
+
+
+def test_a_name_is_one_line_with_spaces_collapsed():
+    assert S.clean_name("  Month   end\tstatements \n") == "Month end statements"
+    assert S.clean_name("Relevé Δ 日本語") == "Relevé Δ 日本語"
+
+
+@pytest.mark.parametrize("name", [None, 5, "", "   \n ", "x" * (S.MAX_NAME + 1), "bell\x07"])
+def test_a_name_that_isnt_a_name_is_refused(name):
+    with pytest.raises(PdfUserError):
+        S.clean_name(name)
+
+
+def test_a_name_may_be_as_long_as_allowed():
+    assert S.clean_name("x" * S.MAX_NAME) == "x" * S.MAX_NAME
+
+
+# --- keeping and listing -----------------------------------------------------------------
+
+
+def test_a_saved_workflow_is_listed_as_it_was_saved(store):
+    kept = store.save("Month end", STEPS, {"folder": "/Statements", "recursive": True})
+    assert kept["name"] == "Month end" and kept["steps"] == STEPS
+    assert kept["options"] == {"folder": "/Statements", "recursive": True}
+    assert len(kept["id"]) == 32 and kept["saved"].endswith("Z")
+    assert store.list() == ([kept], 0)
+
+
+def test_the_file_is_named_by_its_id_not_by_its_name(store):
+    kept = store.save("../../etc/passwd", STEPS)
+    assert [p.name for p in store.directory.iterdir()] == [f"{kept['id']}.json"]
+    assert kept["name"] == "../../etc/passwd"           # only a label
+
+
+def test_the_folder_is_made_on_the_first_save(store):
+    assert not store.directory.exists() and store.list() == ([], 0)
+    store.save("One", STEPS)
+    assert store.directory.is_dir()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="file modes")
+def test_a_file_is_readable_by_its_user_only(store):
+    kept = store.save("Private", STEPS)
+    assert (store.directory / f"{kept['id']}.json").stat().st_mode & 0o777 == 0o600
+
+
+def test_workflows_are_listed_by_name_ignoring_case(store):
+    for name in ("banana", "Cherry", "apple"):
+        store.save(name, STEPS)
+    assert [r["name"] for r in store.list()[0]] == ["apple", "banana", "Cherry"]
+
+
+def test_a_workflows_options_keep_only_what_is_set(store):
+    kept = store.save("A", STEPS, {"folder": "  ", "output_dir": "", "stop_on_error": False})
+    assert kept["options"] == {"stop_on_error": False}
+    assert store.save("B", STEPS, None)["options"] == {}
+
+
+def test_a_second_workflow_cannot_take_a_name_in_any_case(store):
+    store.save("Statements", STEPS)
+    with pytest.raises(PdfUserError, match="already saved"):
+        store.save("  STATEMENTS ", STEPS)
+    assert len(store.list()[0]) == 1
+
+
+def test_saving_over_a_workflow_keeps_its_id_and_may_rename_it(store):
+    first = store.save("Old name", STEPS)
+    again = store.save("New name", [STEPS[0]], {"recursive": True}, replace=first["id"])
+    assert again["id"] == first["id"] and again["name"] == "New name"
+    kept, _ = store.list()
+    assert [(r["name"], r["steps"], r["options"]) for r in kept] == [
+        ("New name", [STEPS[0]], {"recursive": True})]
+
+
+def test_saving_over_itself_under_the_same_name_is_fine(store):
+    first = store.save("Same", STEPS)
+    assert store.save("same", STEPS, replace=first["id"])["name"] == "same"
+
+
+def test_replacing_one_that_is_gone_is_refused_not_made_new(store):
+    with pytest.raises(PdfUserError, match="isn't there any more"):
+        store.save("Ghost", STEPS, replace="b" * 32)
+    assert store.list() == ([], 0)
+
+
+def test_replacing_cannot_take_another_workflows_name(store):
+    store.save("First", STEPS)
+    second = store.save("Second", STEPS)
+    with pytest.raises(PdfUserError, match="already saved"):
+        store.save("first", STEPS, replace=second["id"])
+
+
+def test_a_file_that_cannot_be_read_still_counts_towards_the_limit(store, monkeypatch):
+    monkeypatch.setattr(S, "MAX_SAVED", 3)
+    store.save("w0", STEPS)
+    store.save("w1", STEPS)
+    put(store, f"{'0' * 32}.json", b"my own bad edit")
+    with pytest.raises(PdfUserError, match="counting any that can't be read"):
+        store.save("one too many", STEPS)
+    kept, skipped = store.list()
+    assert [r["name"] for r in kept] == ["w0", "w1"] and skipped == 1
+
+
+def test_files_past_the_limit_are_counted_not_hidden(store, monkeypatch):
+    for n in range(4):
+        put(store, f"{n:032x}.json", record(id=f"{n:032x}", name=f"w{n}"))
+    monkeypatch.setattr(S, "MAX_SAVED", 3)
+    kept, skipped = store.list()
+    assert [r["name"] for r in kept] == ["w0", "w1", "w2"] and skipped == 1
+
+
+def test_a_limit_check_on_a_folder_that_cannot_be_listed_lets_the_write_say_so(store, monkeypatch):
+    def refuse(path):
+        raise PermissionError("no")
+    monkeypatch.setattr(os, "scandir", refuse)
+    store.directory.parent.mkdir(exist_ok=True)
+    store.directory.write_text("a file where the folder should be")
+    with pytest.raises(PdfUserError, match="couldn't save"):
+        store.save("Nowhere", STEPS)
+
+
+def test_only_so_many_are_kept(store, monkeypatch):
+    monkeypatch.setattr(S, "MAX_SAVED", 3)
+    for n in range(3):
+        store.save(f"w{n}", STEPS)
+    with pytest.raises(PdfUserError, match="delete one first"):
+        store.save("one too many", STEPS)
+    assert len(list(store.directory.iterdir())) == 3
+    kept = store.list()[0][0]
+    store.save("renamed", STEPS, replace=kept["id"])       # changing one is not adding
+
+
+@pytest.mark.parametrize("steps", [
+    None, "sanitize_pdf", [], [STEPS[0]] * (S.MAX_STEPS + 1), ["sanitize_pdf"],
+    [{"args": {}}], [{"tool": 5}], [{"tool": "x", "args": []}],
+    [{"tool": "x", "args": {}, "extra": 1}],
+])
+def test_steps_that_arent_steps_are_refused(store, steps):
+    with pytest.raises(PdfUserError):
+        store.save("Bad", steps)
+    assert store.list() == ([], 0)
+
+
+def test_a_step_without_options_has_none(store):
+    assert store.save("Plain", [{"tool": "optimize_pdf"}])["steps"] == [
+        {"tool": "optimize_pdf", "args": {}}]
+
+
+def test_the_most_steps_are_allowed(store):
+    assert len(store.save("Long", [STEPS[0]] * S.MAX_STEPS)["steps"]) == S.MAX_STEPS
+
+
+@pytest.mark.parametrize("options", [
+    "folder", ["folder"], {"colour": "red"}, {"folder": 5}, {"recursive": "yes"},
+    {"stop_on_error": 1}, {"folder": "x" * (S.MAX_TEXT + 1)},
+    {"folder": "/Statements\x00/etc"}, {"output_dir": "out\nput"}, {"folder": "a\x7fb"},
+    {"folder": "/tmp/\u202efdp.exe"}, {"output_dir": "/a\u200bb"},     # reversing, invisible
+])
+def test_options_that_arent_options_are_refused(store, options):
+    with pytest.raises(PdfUserError):
+        store.save("Bad", STEPS, options)
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), -float("inf")])
+def test_a_number_json_cannot_hold_is_refused_not_written(store, value):
+    with pytest.raises(PdfUserError, match="can't be saved"):
+        store.save("Odd", [{"tool": "optimize_pdf", "args": {"quality": value}}])
+    assert store.list() == ([], 0)
+
+
+def test_a_folder_with_spaces_and_accents_is_kept(store):
+    path = "/Users/me/Relevés 2026/Chase — card"
+    assert store.save("Ok", STEPS, {"folder": path})["options"] == {"folder": path}
+
+
+def test_a_workflow_too_big_for_a_file_is_refused(store):
+    big = [{"tool": "redact_pdf", "args": {"texts": ["x" * 1000] * 300}}]
+    with pytest.raises(PdfUserError, match="too big"):
+        store.save("Big", big)
+    assert store.list() == ([], 0)
+
+
+def test_unicode_is_kept_as_it_is(store):
+    kept = store.save("Relevé", [{"tool": "add_watermark", "args": {"text": "É 日本"}}])
+    raw = (store.directory / f"{kept['id']}.json").read_text(encoding="utf-8")
+    assert "É 日本" in raw and store.list()[0][0]["steps"][0]["args"]["text"] == "É 日本"
+
+
+def test_a_save_that_cannot_write_says_so_and_leaves_nothing(store, tmp_path):
+    (tmp_path / "kept").write_text("a file where the folder should be")
+    with pytest.raises(PdfUserError, match="couldn't save"):
+        store.save("Nowhere", STEPS)
+
+
+def test_a_failed_write_keeps_the_old_one_and_leaves_no_temporary_file(store, monkeypatch):
+    first = store.save("Keep me", STEPS)
+    real = os.replace
+
+    def failing(src, dst):
+        raise OSError("disk full")
+    monkeypatch.setattr(os, "replace", failing)
+    with pytest.raises(PdfUserError, match="couldn't save"):
+        store.save("Keep me", [STEPS[0]], replace=first["id"])
+    monkeypatch.setattr(os, "replace", real)
+    assert [p.name for p in store.directory.iterdir()] == [f"{first['id']}.json"]
+    assert store.list()[0][0]["steps"] == STEPS
+
+
+def test_two_saves_of_one_name_at_once_make_one(store):
+    results = []
+
+    def go():
+        try:
+            results.append(store.save("Race", STEPS))
+        except PdfUserError as exc:
+            results.append(exc)
+    threads = [threading.Thread(target=go) for _ in range(6)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert sum(isinstance(r, dict) for r in results) == 1
+    assert len(store.list()[0]) == 1
+
+
+# --- deleting -----------------------------------------------------------------------------
+
+
+def test_a_deleted_workflow_is_gone(store):
+    keep, drop = store.save("Keep", STEPS), store.save("Drop", STEPS)
+    store.delete(drop["id"])
+    assert store.list() == ([keep], 0)
+    with pytest.raises(PdfUserError, match="isn't saved any more"):
+        store.delete(drop["id"])
+
+
+@pytest.mark.parametrize("bad", [None, 5, "", "../x", "a" * 31, "A" * 32, "a" * 32 + ".json"])
+def test_only_an_id_can_be_deleted(store, bad):
+    with pytest.raises(PdfUserError, match="isn't a saved workflow"):
+        store.delete(bad)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="links")
+def test_deleting_removes_a_link_and_not_what_it_points_at(store, tmp_path):
+    target = tmp_path / "precious.txt"
+    target.write_text("keep")
+    store.directory.mkdir()
+    (store.directory / f"{'c' * 32}.json").symlink_to(target)
+    store.delete("c" * 32)
+    assert target.read_text() == "keep" and not list(store.directory.iterdir())
+
+
+def test_a_delete_that_fails_says_so(store, monkeypatch):
+    kept = store.save("Stuck", STEPS)
+    def refuse(self, *args, **kwargs):
+        raise PermissionError("no")
+    monkeypatch.setattr(Path, "unlink", refuse)
+    with pytest.raises(PdfUserError, match="couldn't delete"):
+        store.delete(kept["id"])
+
+
+# --- files that aren't right ---------------------------------------------------------------
+
+
+def test_a_file_that_is_right_is_read(store):
+    put(store, f"{'a' * 32}.json", record())
+    assert store.list()[0][0]["name"] == "Mine"
+
+
+@pytest.mark.parametrize("name, content", [
+    ("notes.json", b"{}"),                                    # not an id
+    (f"{'A' * 32}.json", b"{}"),                              # an id has no capitals
+    (f"{'a' * 32}.json", b"not json"),
+    (f"{'a' * 32}.json", b"\xff\xfe\x00"),                    # not UTF-8
+    (f"{'a' * 32}.json", b"[1, 2]"),
+    (f"{'a' * 32}.json", b"[" * 100_000),                     # nesting that would overflow a parser
+    (f"{'a' * 32}.json", b"{" + b" " * S.MAX_BYTES + b"}"),   # too big
+    (f"{'a' * 32}.json", json.dumps(record(format="other")).encode()),
+    (f"{'a' * 32}.json", json.dumps(record(version=2)).encode()),
+    (f"{'a' * 32}.json", json.dumps(record(version=True)).encode()),
+    (f"{'a' * 32}.json", json.dumps(record(version="1")).encode()),
+    (f"{'a' * 32}.json", json.dumps(record(id="b" * 32)).encode()),      # not its file's name
+    (f"{'a' * 32}.json", json.dumps(record(id=7)).encode()),
+    (f"{'a' * 32}.json", json.dumps(record(name="")).encode()),
+    (f"{'a' * 32}.json", json.dumps(record(saved=5)).encode()),
+    (f"{'a' * 32}.json", json.dumps(record(saved="x" * 41)).encode()),
+    (f"{'a' * 32}.json", json.dumps(record(saved="<b>\u202e")).encode()),
+    (f"{'a' * 32}.json", json.dumps(record(saved="2026-12-20 10:00:00")).encode()),
+    (f"{'a' * 32}.json", json.dumps(record(steps=[])).encode()),
+    (f"{'a' * 32}.json", json.dumps(record(options={"folder": 3})).encode()),
+])
+def test_a_file_that_isnt_right_is_counted_and_left_alone(store, name, content):
+    path = put(store, name, content)
+    good = store.save("Good", STEPS)
+    kept, skipped = store.list()
+    assert kept == [good] and skipped == 1
+    assert path.read_bytes() == content                       # never rewritten or removed
+
+
+def test_files_that_arent_json_are_not_counted(store):
+    put(store, "readme.txt", b"hello")
+    assert store.list() == ([], 0)
+
+
+def test_a_directory_named_like_a_workflow_is_skipped(store):
+    store.directory.mkdir()
+    (store.directory / f"{'d' * 32}.json").mkdir()
+    assert store.list() == ([], 1)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="links")
+def test_a_link_is_not_followed(store, tmp_path):
+    outside = tmp_path / "outside.json"
+    outside.write_text(json.dumps(record(id="e" * 32)))
+    store.directory.mkdir()
+    (store.directory / f"{'e' * 32}.json").symlink_to(outside)
+    assert store.list() == ([], 1)
+
+
+def test_an_unreadable_file_is_counted(store, monkeypatch):
+    path = put(store, f"{'a' * 32}.json", record())
+    real = os.open
+
+    def refuse(file, *args, **kwargs):
+        if Path(file) == path:
+            raise PermissionError("no")
+        return real(file, *args, **kwargs)
+    monkeypatch.setattr(os, "open", refuse)
+    assert store.list() == ([], 1)
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="named pipes")
+def test_a_pipe_named_like_a_workflow_is_skipped_without_waiting(store):
+    store.directory.mkdir()
+    os.mkfifo(store.directory / f"{'f' * 32}.json")   # opening it to read would block
+    good = store.save("Good", STEPS)
+    result = []
+    reader = threading.Thread(target=lambda: result.append(store.list()), daemon=True)
+    reader.start()
+    reader.join(5)
+    assert result == [([good], 1)]
+
+
+def test_without_o_nofollow_a_link_is_still_refused(store, tmp_path, monkeypatch):
+    path = put(store, f"{'a' * 32}.json", record())
+    monkeypatch.setattr(S, "_NOFOLLOW", 0)
+    monkeypatch.setattr(Path, "is_symlink", lambda self: self == path)
+    assert store.list() == ([], 1)
+    monkeypatch.setattr(Path, "is_symlink", lambda self: False)
+    assert store.list()[0][0]["name"] == "Mine"
+
+
+def test_a_folder_that_cannot_be_listed_has_no_workflows(store, monkeypatch):
+    store.save("There", STEPS)
+
+    def refuse(path):
+        raise PermissionError("no")
+    monkeypatch.setattr(os, "scandir", refuse)
+    assert store.list() == ([], 0)
+
+
+def test_only_so_many_entries_are_looked_at(store, monkeypatch):
+    monkeypatch.setattr(S, "MAX_SCANNED", 2)
+    for n in range(3):
+        put(store, f"{n:032x}.json", record(id=f"{n:032x}", name=f"w{n}"))
+    kept, skipped = store.list()
+    assert len(kept) == 2 and skipped == 0          # which two is the folder's order
+
+
+def test_json_files_not_named_as_workflows_are_counted_unread(store, monkeypatch):
+    put(store, "notes.json", record())
+    put(store, "x.json", b"{}")
+    monkeypatch.setattr(S.Store, "_read", lambda self, path: pytest.fail("read"))
+    assert store.list() == ([], 2)
+
+
+def test_check_returns_only_what_is_kept():
+    got = S.check({**record(), "extra": "ignored", "steps": [{"tool": "x", "args": {"a": 1}}]})
+    assert set(got) == {"id", "name", "saved", "steps", "options"}

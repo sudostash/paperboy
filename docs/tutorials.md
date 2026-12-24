@@ -158,6 +158,14 @@ copies are saved under the same names in a `processed` folder beside the origina
 list at the end says which were done (with **Open**) and why any failed; the rest still
 run.
 
+If you'll do it again next month, name it first: type a name under the steps and click
+**Save workflow**, and tick **Replace files that already exist** if it will run on the same
+folder again. It's kept under **My workflows**, in the menu under Workflows. There,
+**Run now** runs it on its folder in one click, and **Open** puts it back in the builder
+to change. A workflow that saves into a folder of its own and replaces files there has
+no **Run now**: open it, look, then run it. Passwords aren't saved, so a workflow with **Add a password** asks you to
+type it again each time.
+
 When you run Paperboy from a copy of this repository, the app looks for a newer
 version on GitHub each time it opens. If there is one, a green download icon shows at
 the top right. Click it to see the new version and what's new, then **Update now** to

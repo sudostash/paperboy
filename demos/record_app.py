@@ -6,8 +6,10 @@ browser (see app_harness.py), with a pointer drawn so viewers can follow the cli
 
 It turns two receipts and a photo into one PDF, merges three PDFs in a new order,
 stamps DRAFT across a proposal, and redacts a customer's name and signature by drawing
-boxes over them. The system's file dialogs can't be filmed, so picking
-files is shown as the app's own Add files button answering with the sample files.
+boxes over them, and puts a folder of reports through a workflow of three steps, then
+saves the workflow by name and runs it again from the list. The system's file dialogs
+can't be filmed, so picking files is shown as the app's own Add files button answering
+with the sample files.
 """
 from __future__ import annotations
 
@@ -62,8 +64,8 @@ class Picker(Api):
     """The app's Api, with the file dialogs answering with the demo's files, and an
     update on offer."""
 
-    def __init__(self, picks: list):
-        super().__init__(updater=Offer())
+    def __init__(self, picks: list, workflows: Path):
+        super().__init__(updater=Offer(), workflows=workflows)   # not the user's own
         self.picks = picks
 
     def choose_files(self, accept="", multiple=False):
@@ -271,6 +273,26 @@ def play(page, folder: Path, pause: float) -> None:
     film.point(".workflow-files")
     film.wait(2)
 
+    # Kept by name, to run again: replacing the last results, as a rerun does, then run
+    # from the list on the same folder.
+    film.click(".actions label.check")
+    film.type(".save-panel input", "Reports to send")
+    film.click("[data-save]")
+    page.wait_for_selector(".save-status:not(:empty)")
+    film.point(".save-status")
+    film.wait(1.5)
+    film.click(".save-status .link")
+    film.point(".workflow-card")
+    film.wait(1.5)
+    film.click("[data-run]")
+    page.wait_for_selector(".status .callout", timeout=60_000)
+    page.evaluate("document.getElementById('main').scrollTo(0, 0)")   # it opened as saved
+    film.point("[data-saved-notice]")
+    film.wait(2.5)
+    page.locator(".status").scroll_into_view_if_needed()
+    film.point(".workflow-files")
+    film.wait(2.5)
+
 
 def record(out: Path = OUT, headed: bool = False, pause: float = 1.0,
            browser=None) -> Path:
@@ -303,7 +325,7 @@ def record(out: Path = OUT, headed: bool = False, pause: float = 1.0,
             [str(folder / "bank-statement.pdf")],
             [str(folder / "case-file-restricted.pdf")],
             str(reports),
-        ])
+        ], workflows=folder.parent / "workflows")
         videos = out / "videos"
         raw = out / "app" / "raw"
         videos.mkdir(parents=True, exist_ok=True)

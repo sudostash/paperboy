@@ -403,3 +403,22 @@ body.dragging .drop-veil { display: grid; }
 .workflow-files .ok { color: var(--good); font-weight: 600; }
 .workflow-files .bad { color: var(--bad); }
 .workflow-files td { vertical-align: middle; }
+
+/* saved workflows: naming and keeping one, and the list of them */
+.callout.info { background: var(--accent-soft); }
+.save-panel { margin-top: 14px; }
+.save-panel .row .input { max-width: 360px; }
+.save-status { margin-top: 8px; font-size: 13px; }
+.save-status.bad { color: var(--bad); }
+.link { background: none; border: 0; padding: 0; color: var(--accent); font: inherit; cursor: pointer;
+        text-decoration: underline; }
+.btn.danger { background: var(--bad); border-color: var(--bad); color: var(--accent-ink); }
+.workflow-list { list-style: none; margin: 0 0 14px; padding: 0; }
+.workflow-card {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
+  border: 1px solid var(--line); border-radius: 9px; background: var(--panel);
+  padding: 12px 14px; margin-bottom: 8px;
+}
+.workflow-main { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 2px; }
+.workflow-main .bad { color: var(--bad); font-size: 13px; }
+.workflow-main .muted { font-size: 13px; overflow-wrap: anywhere; }

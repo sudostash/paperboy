@@ -10,6 +10,14 @@ from reportlab.pdfgen import canvas
 from paperboy.config import Settings
 
 
+@pytest.fixture(autouse=True)
+def _workflows_folder(tmp_path_factory, monkeypatch) -> Path:
+    """Saved workflows go to a folder of the test's own, never to the user's."""
+    folder = tmp_path_factory.mktemp("saved-workflows") / "workflows"
+    monkeypatch.setenv("PAPERBOY_WORKFLOWS_DIR", str(folder))
+    return folder
+
+
 @pytest.fixture
 def settings(tmp_path: Path) -> Settings:
     return Settings(

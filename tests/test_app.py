@@ -583,6 +583,9 @@ def test_only_the_apps_page_is_answered(api, doc):
                  lambda: api.page_thumbnails(str(doc), 1, 2),
                  lambda: api.find_personal_data({"input_path": str(doc)}),
                  lambda: api.run("pdf_info", {"input_path": str(doc)}),
+                 lambda: api.saved_workflows(),
+                 lambda: api.save_workflow("x", [{"tool": "optimize_pdf"}]),
+                 lambda: api.delete_workflow("a" * 32),
                  lambda: api.choose_files(), lambda: api.choose_save(),
                  lambda: api.choose_folder(), lambda: api.reveal(str(doc)),
                  lambda: api.open(str(doc)), lambda: api.update_check(),
@@ -1460,3 +1463,254 @@ def test_a_workflows_step_problems_are_reported(api, make_pdf):
     reply = api.run("batch_process", {"input_paths": [str(make_pdf())], "steps": [
         {"tool": "encrypt_pdf", "args": {"user_password": "x"}}, {"tool": "repair_pdf"}]})
     assert reply == {"error": "Step 1: encrypt_pdf must be the last step"}
+
+
+# --------------------------------------------------------------------------- #
+# Saved workflows
+# --------------------------------------------------------------------------- #
+
+SAVED = [{"tool": "sanitize_pdf", "args": {}},
+         {"tool": "add_watermark", "args": {"text": "DRAFT"}}]
+
+
+def saved_file(api, workflow_id) -> Path:
+    return api._saved.directory / f"{workflow_id}.json"
+
+
+def test_the_apps_saved_workflows_live_where_the_environment_says(settings, monkeypatch, tmp_path):
+    monkeypatch.setenv("PAPERBOY_WORKFLOWS_DIR", str(tmp_path / "mine"))
+    assert A.Api(settings).saved_workflows()["folder"] == str(tmp_path / "mine")
+    assert A.Api(settings, workflows=tmp_path / "other").saved_workflows()["folder"] == str(
+        tmp_path / "other")
+
+
+def test_nothing_is_saved_to_begin_with(api):
+    reply = api.saved_workflows()
+    assert reply["workflows"] == [] and reply["unreadable"] == 0
+    assert reply["folder"] == str(api._saved.directory)
+
+
+def test_a_saved_workflow_comes_back_with_its_steps_and_options(api):
+    reply = api.save_workflow("Month end", SAVED, {"folder": "/Statements", "recursive": True})
+    kept = reply["saved"]
+    assert kept["name"] == "Month end" and kept["steps"] == SAVED
+    assert kept["options"] == {"folder": "/Statements", "recursive": True}
+    assert kept["problem"] is None and kept["retype"] == [] and kept["quick"] is True
+    assert api.saved_workflows()["workflows"] == [kept]
+
+
+def test_a_workflow_without_a_folder_cannot_be_run_from_the_list(api):
+    assert api.save_workflow("Pick each time", SAVED)["saved"]["quick"] is False
+
+
+def test_the_page_sends_whatever_it_likes_and_only_steps_are_saved(api):
+    reply = api.save_workflow("X", [{"tool": "optimize_pdf", "args": {}}],
+                              {"folder": "/f", "output_dir": "/o", "stop_on_error": True})
+    assert reply["saved"]["options"] == {"folder": "/f", "output_dir": "/o", "stop_on_error": True}
+    assert "error" in api.save_workflow("Y", [{"tool": "optimize_pdf"}], {"password": "no"})
+
+
+def test_a_password_a_step_sets_is_not_saved_and_is_asked_for_again(api):
+    steps = [{"tool": "sanitize_pdf", "args": {}},
+             {"tool": "encrypt_pdf", "args": {"user_password": "hunter2-secret",
+                                              "owner_password": "owner-secret",
+                                              "algorithm": "AES-128"}}]
+    kept = api.save_workflow("Locked", steps, {"folder": "/f"})["saved"]
+    assert kept["steps"][1]["args"] == {"algorithm": "AES-128"}       # the rest is kept
+    assert kept["retype"] == ["Add a password"] and kept["quick"] is False
+    on_disk = saved_file(api, kept["id"]).read_text()
+    assert "hunter2-secret" not in on_disk and "owner-secret" not in on_disk
+
+
+def test_a_workflow_that_removes_a_password_asks_for_the_one_it_uses(api):
+    kept = api.save_workflow("Unlock", [{"tool": "decrypt_pdf"}], {"folder": "/f"})["saved"]
+    assert kept["retype"] == ["Remove a password"] and kept["quick"] is False
+
+
+def test_a_step_is_checked_as_a_run_checks_it(api):
+    bad = api.save_workflow("Bad", [{"tool": "optimize_pdf", "args": {"max_image_dpi": "high"}}])
+    assert bad["error"].startswith("Step 1 (optimize_pdf)") and "max_image_dpi" in bad["error"]
+    assert api.save_workflow("Bad", [{"tool": "optimize_pdf", "args": {"nope": 1}}])[
+        "error"].startswith("Step 1 (optimize_pdf)")
+    assert api.saved_workflows()["workflows"] == []            # nothing was kept
+
+
+@pytest.mark.parametrize("steps, said", [
+    ("optimize_pdf", "Add a step"),
+    ([], "1 to 20 steps"),
+    ([{"tool": "no_such_tool"}], "can't be a step"),
+    ([{"tool": "fill_form"}], "can't be a step"),
+    ([{"tool": "merge_pdfs"}], "can't be a step"),
+    (["optimize_pdf"], "has no tool"),
+    ([{"args": {}}], "has no tool"),
+    ([{"tool": 7}], "has no tool"),
+    ([{"tool": "optimize_pdf"}, {"tool": "optimize_pdf", "arguments": {}}],
+     "unknown key 'arguments'"),
+    ([{"tool": "encrypt_pdf", "args": {"user_password": "x"}}, {"tool": "optimize_pdf"}],
+     "Add a password must be the last step"),
+    ([{"tool": "convert_to_pdfa"}, {"tool": "optimize_pdf"}],
+     "Archive (PDF/A) must be the last step"),
+])
+def test_what_cannot_be_a_workflow_is_refused_and_why(api, steps, said):
+    reply = api.save_workflow("Nope", steps)
+    assert said in reply["error"] and api.saved_workflows()["workflows"] == []
+
+
+@pytest.mark.parametrize("name, said", [
+    ("", "Give the workflow a name"), (None, "Give the workflow a name"),
+    ("x" * 81, "at most 80"),
+])
+def test_a_workflow_needs_a_proper_name(api, name, said):
+    assert said in api.save_workflow(name, SAVED)["error"]
+
+
+def test_two_workflows_cannot_share_a_name(api):
+    api.save_workflow("Same", SAVED)
+    assert "already saved" in api.save_workflow("same", SAVED)["error"]
+
+
+def test_a_saved_workflow_can_be_changed_and_renamed(api):
+    first = api.save_workflow("Old", SAVED, {"folder": "/a"})["saved"]
+    again = api.save_workflow("New", [SAVED[1]], {"folder": "/b"}, first["id"])["saved"]
+    assert again["id"] == first["id"]
+    assert api.saved_workflows()["workflows"] == [again]
+    assert again["steps"] == [SAVED[1]] and again["options"] == {"folder": "/b"}
+    assert "isn't there any more" in api.save_workflow("Third", SAVED, None, "f" * 32)["error"]
+
+
+def test_a_workflow_can_be_deleted(api):
+    keep = api.save_workflow("Keep", SAVED)["saved"]
+    drop = api.save_workflow("Drop", SAVED)["saved"]
+    assert api.delete_workflow(drop["id"]) == {"deleted": True}
+    assert api.saved_workflows()["workflows"] == [keep]
+    assert "isn't saved any more" in api.delete_workflow(drop["id"])["error"]
+    assert "isn't a saved workflow" in api.delete_workflow("../../x")["error"]
+
+
+def hand_written(api, workflow_id: str, **changes):
+    """A workflow file as another program, or an older or newer Paperboy, might leave."""
+    record = {"format": "paperboy-workflow", "version": 1, "id": workflow_id, "name": "By hand",
+              "saved": "2026-12-20T10:00:00Z", "steps": SAVED, "options": {"folder": "/f"}}
+    record.update(changes)
+    api._saved.directory.mkdir(parents=True, exist_ok=True)
+    saved_file(api, workflow_id).write_text(json.dumps(record))
+    return record
+
+
+def test_a_workflow_with_a_tool_this_version_lacks_says_so_and_cannot_run(api):
+    hand_written(api, "a" * 32, steps=[{"tool": "from_the_future", "args": {}}])
+    [wf] = api.saved_workflows()["workflows"]
+    assert wf["problem"] == ("Step 1 uses from_the_future, which this version of Paperboy "
+                             "can't run in a workflow")
+    assert wf["quick"] is False
+
+
+def test_a_workflow_with_an_option_this_version_lacks_says_so(api):
+    hand_written(api, "a" * 32, steps=[{"tool": "optimize_pdf", "args": {"quantum": True,
+                                                                       "alpha": 1}}])
+    [wf] = api.saved_workflows()["workflows"]
+    assert wf["problem"] == ("Step 1 (Make smaller) has options this version doesn't have: "
+                             "alpha, quantum")
+    assert wf["quick"] is False
+
+
+def test_a_workflow_with_a_step_out_of_order_says_so(api):
+    hand_written(api, "a" * 32, steps=[{"tool": "encrypt_pdf", "args": {}},
+                                       {"tool": "optimize_pdf", "args": {}}])
+    [wf] = api.saved_workflows()["workflows"]
+    assert wf["problem"] == "Step 1: Add a password must be the last step"
+
+
+def test_the_first_problem_is_the_one_said(api):
+    hand_written(api, "a" * 32, steps=[{"tool": "optimize_pdf", "args": {"x": 1}},
+                                       {"tool": "gone", "args": {}}])
+    assert "options this version doesn't have" in api.saved_workflows()["workflows"][0]["problem"]
+
+
+def test_a_password_in_a_file_someone_edited_never_reaches_the_page(api):
+    hand_written(api, "a" * 32, steps=[{"tool": "encrypt_pdf",
+                                        "args": {"user_password": "leaked",
+                                                 "algorithm": "AES-128"}}])
+    [wf] = api.saved_workflows()["workflows"]
+    assert wf["steps"][0]["args"] == {"algorithm": "AES-128"} and "leaked" not in json.dumps(wf)
+    assert wf["retype"] == ["Add a password"] and wf["problem"] is None
+
+
+@pytest.mark.parametrize("key", ["password", "current_password", "output_path"])
+def test_what_a_workflow_sets_for_every_step_never_reaches_the_page_from_a_file(api, key):
+    hand_written(api, "a" * 32, steps=[{"tool": "rotate_pages",
+                                        "args": {"degrees": 90, key: "SECRET"}}])
+    [wf] = api.saved_workflows()["workflows"]
+    assert wf["steps"][0]["args"] == {"degrees": 90} and "SECRET" not in json.dumps(wf)
+
+
+@pytest.mark.parametrize("args", [{"degrees": 90, "pages": [[1]]},
+                                  {"degrees": "ninety"}])
+def test_a_step_a_file_holds_is_checked_as_it_would_run(api, args):
+    hand_written(api, "a" * 32, steps=[{"tool": "rotate_pages", "args": args}])
+    [wf] = api.saved_workflows()["workflows"]
+    assert wf["problem"].startswith("Step 1 (rotate_pages): ") and wf["quick"] is False
+
+
+def test_a_step_the_app_has_no_option_for_is_not_saved(api):
+    steps = [{"tool": "redact_pdf", "args": {"texts": ["x"],
+                                             "areas": [{"page": 1, "rect": [0, 0, 9, 9]}]}}]
+    reply = api.save_workflow("Areas", steps, {"folder": "/f"})
+    assert reply["error"] == "Step 1 (Redact): the app has no option areas"
+    assert api.saved_workflows()["workflows"] == []
+
+
+@pytest.mark.parametrize("options, quick", [
+    ({"folder": "/f"}, True),
+    ({"folder": "/f", "overwrite": True}, True),             # its own results, beside the PDFs
+    ({"folder": "/f", "output_dir": "/o"}, True),            # a new file there is refused
+    ({"folder": "/f", "output_dir": "/o", "overwrite": True}, False),
+])
+def test_run_now_is_not_offered_for_replacing_files_in_another_folder(api, options, quick):
+    hand_written(api, "a" * 32, options=options)
+    assert api.saved_workflows()["workflows"][0]["quick"] is quick
+
+
+def test_a_file_that_isnt_a_workflow_is_counted_not_listed(api):
+    hand_written(api, "a" * 32)
+    hand_written(api, "b" * 32, version=99)
+    reply = api.saved_workflows()
+    assert [w["name"] for w in reply["workflows"]] == ["By hand"] and reply["unreadable"] == 1
+
+
+def test_a_workflow_with_a_picture_for_a_step_is_not_run_without_a_look(api):
+    steps = [{"tool": "add_watermark", "args": {"image_path": "/logo.png"}}]
+    assert api.save_workflow("Logo", steps, {"folder": "/f"})["saved"]["quick"] is False
+
+
+def test_a_saved_workflow_runs_on_its_folder(api, tmp_path):
+    folder = tmp_path / "statements"
+    folder.mkdir()
+    for name in ("jan.pdf", "feb.pdf"):
+        _make_pdf_at(folder / name)
+    wf = api.save_workflow("Month end", WATERMARK, {"folder": str(folder)})["saved"]
+    again = api.saved_workflows()["workflows"][0]
+    args = {"steps": again["steps"], **again["options"]}      # as the page opens and runs it
+    result = api.run("batch_process", args)["result"]
+    assert wf["id"] == again["id"] and result["done"] == 2
+    assert sorted(p.name for p in (folder / "processed").iterdir()) == ["feb.pdf", "jan.pdf"]
+    assert "DRAFT" in _page_texts(api, folder / "processed" / "jan.pdf")[0]
+
+
+def test_saving_does_not_depend_on_pdfs_being_chosen(api):
+    assert api.save_workflow("No PDFs yet", WATERMARK)["saved"]["name"] == "No PDFs yet"
+
+
+def test_a_workflow_that_would_replace_results_says_so_in_the_screens_words(api, tmp_path):
+    folder = tmp_path / "statements"
+    folder.mkdir()
+    _make_pdf_at(folder / "jan.pdf")
+    args = {"folder": str(folder), "steps": [{"tool": "optimize_pdf"}]}
+    assert api.run("batch_process", args)["result"]["done"] == 1
+    said = api.run("batch_process", args)["error"]
+    assert said.startswith("1 of the results already exist in")
+    assert 'tick "Replace files that already exist" to replace them, or choose another ' \
+           "folder to save into" in said
+    assert "overwrite" not in said and "output_dir" not in said
+    again = api.run("batch_process", {**args, "overwrite": True})
+    assert again["result"]["done"] == 1
