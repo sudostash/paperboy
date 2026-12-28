@@ -826,6 +826,10 @@ class BatchFileResult(Protected):
     # as that step had them): what it looked for could still be on them, done or not.
     pages_without_text: list[int]
     found_in: list[str]                    # no_matches: where else in the file it is
+    attachments_not_searched: int          # files attached to it, which redact_pdf can't search
+    elsewhere_unchecked: bool              # no_matches: only its pages could be searched
+    # no_matches or failed, when overwriting: the result of an earlier run, still there.
+    earlier_output: str | None
 
 
 class BatchResult(TypedDict):

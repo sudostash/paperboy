@@ -733,8 +733,9 @@ STARTERS: tuple[Starter, ...] = (
             "them to step 1 as words, and check the copies before sharing.",
             ({"tool": "redact_pdf", "args": {"kinds": [k for k, _ in SENSITIVE]}},
              {"tool": "sanitize_pdf", "args": {"remove_comments": True}})),
-    Starter("Ready for signing", "Takes out hidden data and comments, then fixes form answers "
-            "into the pages, so nobody can change them.",
+    Starter("Lock a filled-in form", "Fixes a form's answers into its pages, so nobody can "
+            "change them, and takes out hidden data and comments. Boxes for signing in an app "
+            "go too, so use it once a form is signed off, not before.",
             ({"tool": "sanitize_pdf", "args": {"remove_comments": True}},
              {"tool": "flatten_pdf"})),
     Starter("Small enough to email", "Lowers picture quality only as far as it must to get "

@@ -1238,18 +1238,23 @@ def redact_pdf(
             if not wanted:
                 hint = (f" Pages {', '.join(map(str, without[:20]))} have no text (scans?): "
                         "redact them with areas." if without else "")
+                places, attached, unchecked = [], 0, False
                 try:   # they may still be in its title, bookmarks or comments
-                    places, _ = _scrub(pdf, texts, patterns, match_case, whole_word, deadline)
+                    places, attached = _scrub(
+                        pdf, texts, patterns, match_case, whole_word, deadline)
                 except PdfUserError:
-                    places = []
+                    unchecked = True
                     hint += " Whether they are anywhere else in the file couldn't be checked."
                 if places:
                     hint += f" They are elsewhere in the file, though: {', '.join(places)}."
-                raise NoMatches("Nothing to redact: " + (
-                                    "no personal data of the kinds asked for was found."
-                                    if kinds and not texts and len(patterns) == len(set(kinds))
-                                    else "the texts and patterns weren't found.") +
-                                f"{hint} Nothing was written", without[:MAX_LISTED], places)
+                if attached:
+                    hint += (f" It has {attached} attached "
+                             f"{'file' if attached == 1 else 'files'}, which can't be searched.")
+                missing = ("no personal data of the kinds asked for was found"
+                           if kinds and not texts and len(patterns) == len(set(kinds))
+                           else "the texts and patterns weren't found")
+                raise NoMatches(f"Nothing to redact: {missing}.{hint} Nothing was written",
+                                without[:MAX_LISTED], places, attached, unchecked)
 
             budget = Budget(deadline)
             report: dict[int, dict] = {}

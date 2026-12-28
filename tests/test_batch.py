@@ -132,6 +132,20 @@ def test_a_pdfs_own_name_is_never_read_as_a_pattern(tmp_path):
     assert os.path.basename(res["files"][0]["output"]) == "{folder}{x}-n.pdf"
 
 
+def test_a_hidden_pdfs_result_is_hidden_and_never_anothers(tmp_path):
+    for name in (".Jan.pdf", "jan.pdf"):
+        _make_pdf(tmp_path / name, 1)
+    res = S.batch_process(NUMBERS, name_pattern="{name}-r", overwrite=True,
+                          input_paths=[str(tmp_path / n) for n in (".Jan.pdf", "jan.pdf")])
+    assert sorted(os.listdir(res["output_dir"])) == [".Jan-r.pdf", "jan-r.pdf"]
+
+
+def test_saving_beside_the_pdfs_is_refused_with_the_reason(folder):
+    with pytest.raises(S.ToolError, match="can't be the folder the PDFs are in"):
+        S.batch_process(NUMBERS, folder=str(folder), output_dir=str(folder),
+                        name_pattern="{name}-r")
+
+
 def test_a_file_whose_date_cannot_be_read_is_said(tmp_path):
     with pytest.raises(S.PdfUserError, match="last changed"):
         S._result_name(tmp_path / "gone.pdf", "{name}")
@@ -196,6 +210,44 @@ def test_a_redaction_that_finds_nothing_is_no_matches_not_a_failure(tmp_path):
     assert (e["status"], e["pages_without_text"]) == ("done", [2])     # nor when it's done
     assert bad["status"] == "failed" and bad["pages_without_text"] == []
     assert _rel((d / "processed").rglob("*.pdf"), d / "processed") == ["a.pdf", "e.pdf"]
+
+
+def _attach(path):
+    import pikepdf
+    with pikepdf.open(path, allow_overwriting_input=True) as pdf:
+        pdf.attachments["notes.txt"] = b"about Priya"
+        pdf.save(path)
+
+
+def test_attachments_a_redaction_couldnt_search_are_said(tmp_path):
+    _letter(tmp_path / "a.pdf", "Dear Priya")
+    _letter(tmp_path / "b.pdf", "Dear Sam")
+    for name in ("a.pdf", "b.pdf"):
+        _attach(tmp_path / name)
+    a, b = S.batch_process(_redact("Priya"), folder=str(tmp_path))["files"]
+    assert (a["status"], a["attachments_not_searched"]) == ("done", 1)
+    assert (b["status"], b["attachments_not_searched"]) == ("no_matches", 1)
+    assert "1 attached file, which can't be searched" in b["error"]
+    [a] = S.batch_process(_redact("Priya") + [{"tool": "sanitize_pdf"}], overwrite=True,
+                          input_paths=[str(tmp_path / "a.pdf")])["files"]
+    assert a["attachments_not_searched"] == 0                # taken out by the next step
+
+
+def test_an_earlier_result_left_in_place_is_said(tmp_path):
+    _letter(tmp_path / "a.pdf", "Dear Priya")
+    [a] = S.batch_process(_redact("Priya"), folder=str(tmp_path))["files"]
+    assert a["earlier_output"] is None
+    [b] = S.batch_process(_redact("Sam"), folder=str(tmp_path), overwrite=True)["files"]
+    assert (b["status"], b["output"], b["earlier_output"]) == ("no_matches", None, a["output"])
+
+
+def test_not_being_able_to_check_the_rest_of_the_file_is_said(tmp_path, monkeypatch):
+    from paperboy.engine import redact
+    monkeypatch.setattr(redact, "MAX_PATTERN_TEXT", 12)
+    _letter(tmp_path / "a.pdf", "Dear Sam", title="A title longer than that")
+    [a] = S.batch_process([{"tool": "redact_pdf", "args": {"patterns": ["Pri.a"]}}],
+                          folder=str(tmp_path))["files"]
+    assert (a["status"], a["elsewhere_unchecked"]) == ("no_matches", True)
 
 
 def test_no_matches_later_in_the_steps_saves_nothing(tmp_path):
@@ -492,3 +544,19 @@ def test_a_bound_batch_runs_only_on_its_files(folder):
         assert S.batch_process(NUMBERS, input_paths=[str(folder / "march.pdf")])["done"] == 1
     finally:
         S._BATCH_BOUND.reset(token)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
+def test_a_processed_folder_leading_elsewhere_doesnt_stop_a_batch_saved_in_another(
+        folder, tmp_path, monkeypatch):
+    import dataclasses
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (folder / "processed").symlink_to(elsewhere)
+    monkeypatch.setattr(S, "SETTINGS", dataclasses.replace(S.SETTINGS, root=folder))
+    res = S.batch_process(NUMBERS, folder=str(folder), output_dir=str(folder / "out"))
+    assert res["done"] == 2 and _rel((folder / "out").glob("*"), folder / "out") == [
+        "april.pdf", "march.pdf"]
+    with pytest.raises(S.ToolError, match="outside"):
+        S.batch_process(NUMBERS, folder=str(folder))
+    assert list(elsewhere.iterdir()) == []
