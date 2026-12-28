@@ -534,7 +534,8 @@
              get() {
                const on = field.options.filter((o, i) => boxes[i].box.checked).map((o) => o.value);
                return on.length ? on : undefined;
-             } };
+             },
+             set(value) { for (const { box } of boxes) box.checked = value.includes(box.value); } };
   }
 
   function passwordWidget(field, linked) {
@@ -2041,7 +2042,7 @@
   function noMatches(f) {
     const step = /^Step (\d+)/.exec(f.error || "");
     return `No matches${step && Number(step[1]) > 1 ? ` for step ${step[1]}` : ""}: ` +
-           "none of the words to redact are in its pages' text, so no copy was saved.";
+           "nothing it was asked to redact is in its pages' text, so no copy was saved.";
   }
 
   // What a redaction couldn't rule out: words on a scanned page are a picture, and words
@@ -2052,9 +2053,9 @@
     if (scans.length) {
       const shown = scans.slice(0, 10).join(", ") + (scans.length > 10 ? ` and ${scans.length - 10} more` : "");
       said.push(`${scans.length === 1 ? `Page ${shown} has` : `Pages ${shown} have`} no text to search (a scan?), ` +
-        "so the words could still be there. Add Make text searchable (OCR) before the redaction, or box them in Redact.");
+        "so what you asked to redact could still be there. Add Make text searchable (OCR) before the redaction, or box them in Redact.");
     }
-    if (places.length) said.push(`The words are elsewhere in the file: ${places.join(", ")}.`);
+    if (places.length) said.push(`What you asked to redact is elsewhere in the file: ${places.join(", ")}.`);
     return said.length ? h("div", { class: "callout warn small", "data-still-there": "", text: said.join(" ") }) : null;
   }
 
@@ -2099,7 +2100,7 @@
           "from before something changed (see below). To run " + (stale === 1 ? "it" : "them") +
           ' again, tick "Replace files that already exist": that runs every PDF.' }) : null,
         unsure ? h("p", { "data-unsure": "", text: `Check ${unsure === 1 ? "1 PDF" : `${unsure} PDFs`} before sharing: ` +
-          "words you asked to redact could still be in " + (unsure === 1 ? "it" : "them") + " (see below)." }) : null,
+          "what you asked to redact could still be in " + (unsure === 1 ? "it" : "them") + " (see below)." }) : null,
         result.done || skipped.length ? [h("div", {}, "Saved in:"), savedRow(result.output_dir, true)] : null,
         againButton({ ...result, files })),
       h("div", { class: "table-wrap" }, h("table", { class: "result-table workflow-files" },

@@ -46,6 +46,7 @@ from .base import (
     worker_env,
 )
 from .extract import _page_resources
+from .personal import KINDS, PATTERN_OF, SEARCHES, mask, spans
 from .redact_content import (
     Areas,
     Budget,
@@ -96,6 +97,7 @@ _TEXT_KEYS = {"/Title", "/Author", "/Subject", "/Keywords", "/Creator", "/Produc
               "/Dest", "/D", "/Names"}
 # Streams of text: scripts, rich text, XFA forms.
 _TEXT_STREAMS = {"/JS": "scripts", "/RC": "comments", "/XFA": "XFA form data"}
+_PDF_DATE = re.compile(r"D:\d{4,14}(?!\d)")
 MAX_TEXT_STREAM = 4 * 2**20
 
 
@@ -225,6 +227,18 @@ def _located(chars, start: int, count: int, index: int) -> list[tuple]:
     return boxes
 
 
+def _kind_patterns(kinds) -> list[str]:
+    """The patterns that find the *kinds* of personal data."""
+    if kinds is None:
+        return []
+    if not isinstance(kinds, list) or not kinds:
+        raise PdfUserError("kinds must be a non-empty list")
+    unknown = [k for k in kinds if k not in KINDS]
+    if unknown:
+        raise PdfUserError(f"Unknown kind {unknown[0]!r}; use any of: {', '.join(KINDS)}")
+    return [PATTERN_OF[k] for k in dict.fromkeys(kinds)]
+
+
 def _run_patterns(patterns: list[str], texts: list[str], ignore_case: bool,
                   deadline: float) -> list[list[int]]:
     """Every match of the patterns in the texts, as [text, pattern, start, end], found
@@ -251,7 +265,15 @@ def _run_patterns(patterns: list[str], texts: list[str], ignore_case: bool,
     if answer["truncated"]:
         raise PdfUserError(f"The patterns match more than {MAX_MATCHES} times; make them "
                            "more specific")
-    return answer["matches"]
+    found = []
+    for t, p, start, end in answer["matches"]:
+        kind = SEARCHES.get(patterns[p])
+        if kind is None:
+            found.append([t, p, start, end])
+        else:  # personal data: only where it's the real thing, not a look-alike
+            found += [[t, p, start + a, start + b]
+                      for a, b in spans(kind, texts[t][start:end])]
+    return found
 
 
 def _find(doc, targets: list[int], texts: list[str], patterns: list[str],
@@ -564,7 +586,9 @@ def _scrub(pdf: pikepdf.Pdf, texts: list[str], patterns: list[str], match_case: 
         if sum(map(len, strings)) > MAX_PATTERN_TEXT:
             raise PdfUserError("This document has too much text outside its pages to match "
                                "patterns against")
-        for t, _, start, end in _run_patterns(patterns, strings, not match_case, deadline):
+        for t, p, start, end in _run_patterns(patterns, strings, not match_case, deadline):
+            if t < len(entries) and patterns[p] in SEARCHES and _PDF_DATE.match(entries[t][-1]):
+                continue  # its digits can pass for a card number's
             if t < len(entries):
                 spans.setdefault(t, []).append((start, end))
             elif t < len(entries) + len(xmp):
@@ -1160,12 +1184,15 @@ def redact_pdf(
     password: str | None = None,
     data: bytes | None = None,
     located: dict[int, list[tuple]] | None = None,
+    kinds: list[str] | None = None,
 ) -> RedactResult:
     """Write a copy with the texts, pattern matches and areas redacted. *data*: the
     file's bytes, when the caller has already read (and checked) them. *located*: areas
     of text already found, by page index, used as found (like matches, not clipped to
-    the media box: text outside it is invisible but can still be read)."""
+    the media box: text outside it is invisible but can still be read). *kinds*: kinds
+    of personal data to find and redact, all of them, as sensitive.py finds them."""
     texts, patterns = _check_inputs(texts, patterns, fill, rasterize, dpi)
+    patterns += [p for p in _kind_patterns(kinds) if p not in patterns]
     paint = None if fill == "none" else fill
     deadline = time.monotonic() + REDACT_TIME_LIMIT_S
     with open_pdf(path.read_bytes() if data is None else data, settings,
@@ -1182,7 +1209,7 @@ def redact_pdf(
         for index, rects in (located or {}).items():
             wanted.setdefault(index, []).extend(tuple(r) for r in rects)
         if not (texts or patterns or wanted):
-            raise PdfUserError("Give texts, patterns or areas to redact")
+            raise PdfUserError("Give texts, patterns, kinds or areas to redact")
         targets = parse_pages(pages, total, dedupe=True) if pages else list(range(total))
         sizes: dict = {}
 
@@ -1218,7 +1245,10 @@ def redact_pdf(
                     hint += " Whether they are anywhere else in the file couldn't be checked."
                 if places:
                     hint += f" They are elsewhere in the file, though: {', '.join(places)}."
-                raise NoMatches(f"Nothing to redact: the texts and patterns weren't found."
+                raise NoMatches("Nothing to redact: " + (
+                                    "no personal data of the kinds asked for was found."
+                                    if kinds and not texts and len(patterns) == len(set(kinds))
+                                    else "the texts and patterns weren't found.") +
                                 f"{hint} Nothing was written", without[:MAX_LISTED], places)
 
             budget = Budget(deadline)
@@ -1327,7 +1357,8 @@ def redact_pdf(
                  deterministic_id=not protection.encryption,
                  fix_metadata_version=False)  # leave XMP alone (it may be malformed)
 
-    listed = [{"page": i + 1, "source": source, "text": text}
+    listed = [{"page": i + 1, "source": SEARCHES.get(source, source),
+               "text": mask(SEARCHES[source], text) if source in SEARCHES else text}
               for i, source, text, _ in matches[:MAX_LISTED]]
     zero = {"text_removed": 0, "images_edited": 0, "images_removed": 0,
             "drawings_removed": 0}

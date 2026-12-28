@@ -7,6 +7,15 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- Redact personal data automatically: `kinds` in `redact_pdf`, and **Personal data** in
+  Redact and in a workflow's Redact step. Email addresses, phone and card numbers, IBANs,
+  social security and National Insurance numbers and dates of birth are found as
+  `find_sensitive_data` finds them and all removed, without a review of each; the reply
+  lists them masked. New starter workflow, *Remove personal data*. To choose item by item,
+  Review personal data (`redact_sensitive_data`) works as before.
+- Personal data is found where something stands next to it: a card number followed by its
+  expiry date, an IBAN followed by a four-letter word, two phone numbers side by side. A
+  date before a phone number is no longer taken in with it.
 - Name a workflow's results: **Name the results** in the app, `name_pattern` in
   `batch_process`. `{name}-redacted` turns `jan.pdf` into `jan-redacted.pdf`; `{folder}` is
   the name of the PDF's folder and `{modified}` the day it last changed. It makes a file's

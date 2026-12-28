@@ -591,6 +591,15 @@ changes until you decide. If your AI app can't open the page itself, Paperboy op
 in your browser (your AI never gets the link); once you've finished, your AI runs the
 tool again to apply your choice.
 
+For many PDFs at once, `redact_pdf` can remove all it finds of the kinds you name, with no
+review of each item:
+
+> *"Redact the email addresses and card numbers in every PDF in statements."*
+
+In the app, that's the starter workflow *Remove personal data*, or **Personal data** in any
+Redact step. Check the copies before you share them: names and addresses aren't recognised,
+and something written unusually can be missed.
+
 Good to know: names and postal addresses aren't recognised on their own, so ask your
 AI to look for them by name. Scans need `ocr_pdf` first. Metadata and attachments
 aren't searched, so run `sanitize_pdf` too before sharing.
