@@ -147,6 +147,44 @@ def test_a_redaction_that_finds_nothing_is_no_matches_not_a_failure(tmp_path):
     assert _rel((d / "processed").rglob("*.pdf"), d / "processed") == ["a.pdf", "e.pdf"]
 
 
+def _attach(path):
+    import pikepdf
+    with pikepdf.open(path, allow_overwriting_input=True) as pdf:
+        pdf.attachments["notes.txt"] = b"about Priya"
+        pdf.save(path)
+
+
+def test_attachments_a_redaction_couldnt_search_are_said(tmp_path):
+    _letter(tmp_path / "a.pdf", "Dear Priya")
+    _letter(tmp_path / "b.pdf", "Dear Sam")
+    for name in ("a.pdf", "b.pdf"):
+        _attach(tmp_path / name)
+    a, b = S.batch_process(_redact("Priya"), folder=str(tmp_path))["files"]
+    assert (a["status"], a["attachments_not_searched"]) == ("done", 1)
+    assert (b["status"], b["attachments_not_searched"]) == ("no_matches", 1)
+    assert "1 attached file, which can't be searched" in b["error"]
+    [a] = S.batch_process(_redact("Priya") + [{"tool": "sanitize_pdf"}], overwrite=True,
+                          input_paths=[str(tmp_path / "a.pdf")])["files"]
+    assert a["attachments_not_searched"] == 0                # taken out by the next step
+
+
+def test_an_earlier_result_left_in_place_is_said(tmp_path):
+    _letter(tmp_path / "a.pdf", "Dear Priya")
+    [a] = S.batch_process(_redact("Priya"), folder=str(tmp_path))["files"]
+    assert a["earlier_output"] is None
+    [b] = S.batch_process(_redact("Sam"), folder=str(tmp_path), overwrite=True)["files"]
+    assert (b["status"], b["output"], b["earlier_output"]) == ("no_matches", None, a["output"])
+
+
+def test_not_being_able_to_check_the_rest_of_the_file_is_said(tmp_path, monkeypatch):
+    from paperboy.engine import redact
+    monkeypatch.setattr(redact, "MAX_PATTERN_TEXT", 12)
+    _letter(tmp_path / "a.pdf", "Dear Sam", title="A title longer than that")
+    [a] = S.batch_process([{"tool": "redact_pdf", "args": {"patterns": ["Pri.a"]}}],
+                          folder=str(tmp_path))["files"]
+    assert (a["status"], a["elsewhere_unchecked"]) == ("no_matches", True)
+
+
 def test_no_matches_later_in_the_steps_saves_nothing(tmp_path):
     _letter(tmp_path / "a.pdf", "Dear Priya")
     res = S.batch_process(_redact("Priya") + _redact("Zebedee"), folder=str(tmp_path))

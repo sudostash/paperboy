@@ -46,7 +46,7 @@ MAX_STEPS = 20             # as batch_process
 MAX_BYTES = 256 * 1024     # one file's size
 MAX_TEXT = 4096            # characters in a folder's path
 MAX_DONE = 10_000          # results remembered for one workflow (the latest)
-MAX_DONE_BYTES = 4 * 1024 * 1024
+MAX_DONE_BYTES = 16 * 1024 * 1024
 MAX_FOLDER_BYTES = 200     # a results folder's name (systems allow 255)
 MAX_SCANNED = 5000         # directory entries looked at when listing
 ENV = "PAPERBOY_WORKFLOWS_DIR"   # puts them somewhere else (and keeps tests out of $HOME)
@@ -218,16 +218,29 @@ def _is_mark(value) -> bool:
             and all(isinstance(n, int) and not isinstance(n, bool) for n in value))
 
 
+def _is_unsearched(value) -> bool:
+    """What a redaction couldn't search, as done.Run keeps it: pages, and attachments."""
+    def count(n) -> bool:
+        return isinstance(n, int) and not isinstance(n, bool) and 0 <= n < 2**31
+    return (isinstance(value, dict)
+            and set(value) == {"pages_without_text", "attachments_not_searched"}
+            and count(value["attachments_not_searched"])
+            and isinstance(value["pages_without_text"], list)
+            and len(value["pages_without_text"]) <= 1000
+            and all(map(count, value["pages_without_text"])))
+
+
 def _done(entries) -> dict[str, dict]:
     """What a workflow did, as read from disk: the entries that are right."""
     if not isinstance(entries, dict):
         return {}
-    return {key: {k: e[k] for k in ("pdf", "source", "result", "steps")}
+    return {key: {k: e[k] for k in ("pdf", "source", "result", "steps", "unsearched")}
             for key, e in entries.items()
             if _DIGEST.fullmatch(key) and isinstance(e, dict)
             and _is_mark(e.get("source")) and _is_mark(e.get("result"))
             and all(isinstance(e.get(k), str) and _DIGEST.fullmatch(e[k])
-                    for k in ("pdf", "steps"))}
+                    for k in ("pdf", "steps"))
+            and _is_unsearched(e.get("unsearched"))}
 
 
 class Store:

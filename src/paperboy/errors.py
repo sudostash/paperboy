@@ -20,12 +20,15 @@ class NoMatches(PdfUserError):
     """A redaction found none of its texts or patterns on the pages it searched, so it
     wrote nothing. *pages_without_text*: searched pages (1-based) with no text to search,
     e.g. scans, whose words could be there all the same; *found_in*: where else in the
-    file they are (e.g. "document info")."""
+    file they are (e.g. "document info"); *attachments*: attached files, which can't be
+    searched; *unchecked*: the file couldn't be searched outside its pages."""
 
-    def __init__(self, message: str, pages_without_text=(), found_in=()) -> None:
+    def __init__(self, message: str, pages_without_text=(), found_in=(),
+                 attachments: int = 0, unchecked: bool = False) -> None:
         super().__init__(message)
         self.pages_without_text = list(pages_without_text)
         self.found_in = list(found_in)
+        self.attachments, self.unchecked = attachments, unchecked
 
 
 class DependencyError(PdfUserError):

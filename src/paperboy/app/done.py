@@ -8,8 +8,10 @@ never replaced unless the user said to replace files, which runs everything.
 
 What was done is kept beside the workflow (saved.Store.done), as fingerprints: for each
 result, digests of its path and the PDF's, the size and time of both, and a digest of
-the steps. It holds no name, path or word of a document, nor anything about a password a
-step sets (so a new password alone doesn't count as a change).
+the steps; and which of its pages and how many attachments a redaction couldn't search,
+so that the warning isn't lost when it's next left out. It holds no name, path or word
+of a document, nor anything about a password a step sets (so a new password alone
+doesn't count as a change).
 """
 from __future__ import annotations
 
@@ -26,6 +28,7 @@ logger = logging.getLogger("paperboy.app")
 
 # Why a PDF wasn't run (see above).
 DONE, CHANGED, STEPS, OTHER = "done", "changed", "steps", "other"
+MAX_PAGES = 100        # pages a redaction couldn't search, remembered for each result
 
 
 def digest(value) -> str:
@@ -64,7 +67,9 @@ class Run:
         self.left_out.append({
             "input": str(src), "status": "skipped", "why": why,
             # Only a file this workflow saved is offered to open.
-            "output": None if why == OTHER else str(out)})
+            "output": None if why == OTHER else str(out),
+            # What its redaction couldn't search is as true now as when it was run.
+            **({} if why == OTHER else self._before[key]["unsearched"])})
         return True
 
     def _why(self, key: str, pdf: str, source: list[int] | None, out: Path) -> str:
@@ -86,7 +91,10 @@ class Run:
             key = digest(str(out))
             source, result = self._sources.get(key), mark(out, follow=False)
             if source and result:
-                new[key] = {**source, "result": result, "steps": self._steps}
+                new[key] = {**source, "result": result, "steps": self._steps,
+                            "unsearched": {
+                                "pages_without_text": f["pages_without_text"][:MAX_PAGES],
+                                "attachments_not_searched": f["attachments_not_searched"]}}
         if new:
             try:
                 self._store.note_done(self._id, new)
