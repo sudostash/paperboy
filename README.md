@@ -85,7 +85,7 @@ and a demo video for each.
 | `export_markdown` | Save that Markdown as a `.md` file |
 | `compare_pdfs` | Compare two versions page by page: pages matched first (insertions don't shift everything), then the lines removed and added, and optionally how pages look (% of pixels changed, with red/green difference images) *(read-only)* |
 | `run_pipeline` | Run several one-file tools in one call (e.g. decrypt → delete pages → optimize → encrypt), each on the result of the last; only the final file is saved, and nothing if a step fails |
-| `batch_process` | Run the same steps (as for `run_pipeline`) on every PDF in a folder, or on a list of files, up to 100; results keep their names in a `processed` folder, each file succeeds or fails on its own, and progress is reported as each finishes |
+| `batch_process` | Run the same steps (as for `run_pipeline`) on every PDF in a folder, or on a list of files, up to 100; results keep their names (or take a `name_pattern` such as `{name}-redacted`) in a `processed` folder, each file succeeds or fails on its own, and progress is reported as each finishes |
 | `inspect_pdfs` | Report on every PDF in a folder, or a list of up to 200, in one call: pages, size, encryption, health, risk verdict, hidden data, forms, signature fields and attachments for each, with totals, so you know which files need attention. One `password` opens the files that need it; files it doesn't open are reported, not failed *(read-only)* |
 | `list_pdfs` | List the PDFs under `PAPERBOY_ROOT` (or a folder in it): path, size, last changed; up to 1,000 *(read-only)* |
 | `check_pdf` | Validate structural integrity and report problems, including damage qpdf works around while reading (a rebuilt index) |
@@ -183,7 +183,8 @@ list.
   shows one PDF's first page before and after, saving nothing in your folder. **Run workflow**
   puts each PDF through every step and saves only the last result, under the same name
   in a `processed` folder beside them (or the folder you choose); the originals aren't
-  changed. A bar shows how far it has got, with **Stop** to end it after the step
+  changed. **Name the results** changes the names: `{name}-redacted` turns `jan.pdf` into
+  `jan-redacted.pdf` (`{folder}` and `{modified}` work too). A bar shows how far it has got, with **Stop** to end it after the step
   it's on (what's done is kept), and the results list each PDF: **Open** for
   those done, and why for any that failed (the others still run, unless **Stop at the
   first PDF that fails** is ticked). **Retry failed** runs just those again, say after
@@ -211,7 +212,7 @@ list.
   own choosing: open that one to run it); **Open** puts it back
   in the builder to change (**Save changes** keeps the changes, **Save as new** keeps
   another), and **Delete** asks first. A workflow keeps its steps and their options, the
-  folder (and whether to include its subfolders), where results go, *Stop at the first
+  folder (and whether to include its subfolders), where results go and how they're named, *Stop at the first
   PDF that fails* and *Replace files that already exist*. Run again on the same folder,
   it runs **only the PDFs it hasn't done**: keep adding to the folder and click **Run
   now**. The rest are listed as already done, or, if the PDF or the workflow's steps have

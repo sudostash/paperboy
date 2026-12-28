@@ -2038,6 +2038,21 @@ def test_a_saved_workflows_step_problems_are_still_reported(api, monthly):
     assert "error" in run_saved(api, wf, steps=None)
 
 
+def test_a_saved_workflow_keeps_how_results_are_named(api, tmp_path):
+    _make_pdf_at(tmp_path / "jan.pdf")
+    options = {"folder": str(tmp_path), "name_pattern": "{name}-draft"}
+    wf = api.save_workflow("Draft", WATERMARK, options)["saved"]
+    assert wf["options"] == options
+    out = run_saved(api, wf)["result"]["files"][0]["output"]
+    assert out.endswith("processed/Draft/jan-draft.pdf")
+    assert run_saved(api, wf)["result"]["skipped"] == 1               # still knows its own
+    said = api.save_workflow("Bad", WATERMARK, {"name_pattern": "draft"})["error"]
+    assert said == "Name the results must have {name} in it, so each result has its own"
+    reply = api.run("batch_process", {"folder": str(tmp_path), "steps": WATERMARK,
+                                      "name_pattern": "a/{name}"})
+    assert reply["error"].startswith("Name the results makes a file's name")
+
+
 @pytest.mark.parametrize("workflow", ["f" * 32, "../../x", 5, ["x"]])
 def test_a_run_for_a_workflow_that_isnt_saved_does_nothing(api, tmp_path, workflow):
     _make_pdf_at(tmp_path / "a.pdf")

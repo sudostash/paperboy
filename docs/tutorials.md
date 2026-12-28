@@ -155,7 +155,9 @@ Drop the PDFs, or choose their folder, then add the steps in order: pick a tool,
 **Add step**, and fill in its options as you would on its own screen. **Try it on one PDF**
 shows you the first page before and after, without saving anything in your folder. Click **Run
 workflow**: each PDF goes through every step, a bar shows how far it has got, and the
-copies are saved under the same names in a `processed` folder beside the originals. The
+copies are saved under the same names in a `processed` folder beside the originals. To
+name them yourself, fill in **Name the results**: `{name}-redacted` turns `jan.pdf` into
+`jan-redacted.pdf`. The
 list at the end says which were done (with **Open**) and why any failed; the rest still
 run, and **Retry failed** tries just those again once you've put things right. **Stop**
 ends a long run after the step it's on and keeps what's done. When a step redacts words, a PDF without them says **No matches** and gets no copy.

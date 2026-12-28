@@ -7,6 +7,10 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- Name a workflow's results: **Name the results** in the app, `name_pattern` in
+  `batch_process`. `{name}-redacted` turns `jan.pdf` into `jan-redacted.pdf`; `{folder}` is
+  the name of the PDF's folder and `{modified}` the day it last changed. It makes a file's
+  name, never a path, and is checked before anything runs. Saved with the workflow.
 - Starter workflows, under **My workflows** in the app: *Prepare to share*, *Ready for
   signing*, *Small enough to email*, *Stamp as draft* and *Make scans searchable*. **Use**
   opens one in the builder with its steps filled in, to change, try, run or save.

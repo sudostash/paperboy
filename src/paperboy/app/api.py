@@ -60,6 +60,7 @@ MAX_REVIEWS = 4                # searches for personal data kept for Redact to u
 REVIEW_LIFETIME_S = 1800       # a search expires after this, as the review page's links do
 # batch_process's words for an AI, and the workflow screen's for the same thing.
 WORKFLOW_WORDS = (
+    ("name_pattern", "Name the results"),
     ("(recursive=true includes its subfolders)",
      '(tick "Include the PDFs in its subfolders" for theirs)'),
     ("a batch can process at most", "a workflow can run on at most"),
@@ -475,8 +476,7 @@ class Api:
             with self._lock:
                 self._progress = None
         if "error" in reply:                     # said as the app's screen says it
-            for server_said, app_says in WORKFLOW_WORDS:
-                reply["error"] = reply["error"].replace(server_said, app_says)
+            reply["error"] = _in_app_words(reply["error"])
         elif tried is not None:      # nothing was saved in the workflow's own place
             if not reply["result"]["files"]:
                 return {"error": "It has been tried on every PDF chosen"}
@@ -566,9 +566,11 @@ class Api:
                                        f"option {', '.join(unknown)}")
             if (order := self._out_of_order(steps, known)):
                 raise PdfUserError(order)
+            if isinstance(options, dict) and isinstance(options.get("name_pattern"), str):
+                server._name_pattern(options["name_pattern"])
             kept = self._saved.save(name, self._without_secrets(steps, known), options, replace)
         except (PdfUserError, server.ToolError) as exc:
-            return {"error": str(exc)}
+            return {"error": _in_app_words(str(exc))}
         return {"saved": self._described(kept, known)}
 
     @_own_page
@@ -806,6 +808,12 @@ class Api:
             if made in Path(path).parents:
                 settings = dataclasses.replace(settings, root=made)
         return require_input(path, settings)
+
+
+def _in_app_words(error: str) -> str:
+    for server_said, app_says in WORKFLOW_WORDS:
+        error = error.replace(server_said, app_says)
+    return error
 
 
 def _leave_out(only: list[str] | None, before: done.Run | None):

@@ -7,9 +7,9 @@ from disk: another program, or the user, may have edited it, so every file is ch
 as it is read, and one that isn't right is reported, never trusted and never a crash.
 
 A workflow keeps its steps and the options that go with them (the folder, whether to
-include its subfolders, where results go, whether to stop at the first failure, whether
-to replace the results of an earlier run). It
-never keeps a password, and the Api strips the ones a step sets before saving.
+include its subfolders, where results go and how they're named, whether to stop at the
+first failure, whether to replace the results of an earlier run). It never keeps a
+password, and the Api strips the ones a step sets before saving.
 
 Each also has a results folder of its own (a name, inside the "processed" folder beside
 its PDFs), so that no two workflows write to the same files. It comes from the name the
@@ -59,7 +59,7 @@ _RESERVED = re.compile(r"(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?", re.IGNOREC
 _SAVED = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
 # The options a workflow keeps, and the type of each.
 OPTIONS = {"folder": str, "recursive": bool, "output_dir": str, "stop_on_error": bool,
-           "overwrite": bool}
+           "overwrite": bool, "name_pattern": str}
 
 
 def default_dir() -> Path:

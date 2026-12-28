@@ -187,6 +187,10 @@ SCREENS: tuple[Screen, ...] = (
                   "\"processed\" folder beside the PDFs (a saved workflow has a folder of its "
                   "own inside it). The results keep their names.",
                   placeholder="A \"processed\" folder beside the PDFs"),
+            text("name_pattern", "Name the results", "Leave empty to keep the PDFs' names. "
+                 "{name}-redacted turns jan.pdf into jan-redacted.pdf; {folder} is the name "
+                 "of the PDF's folder, and {modified} the day it last changed.",
+                 placeholder="{name}"),
             toggle("stop_on_error", "Stop at the first PDF that fails", advanced=True,
                    help="Otherwise the rest still run, and each failure is listed."),
             Field("password", "password", "Password", "Opens every PDF that needs one.",

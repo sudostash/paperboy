@@ -86,6 +86,57 @@ def test_input_paths_are_named_from_the_folder_they_share(folder, tmp_path):
     assert page_labels(out / "march.pdf")[0].endswith("N1")
 
 
+@pytest.mark.parametrize("pattern, names", [
+    ("{name}-redacted", ["2025/dec-redacted.pdf", "april-redacted.pdf", "march-redacted.pdf"]),
+    (" {name}-redacted.PDF ", ["2025/dec-redacted.pdf", "april-redacted.pdf",
+                               "march-redacted.pdf"]),
+    ("{folder} {modified} {name}", ["2025/2025 2026-03-31 dec.pdf",
+                                    "invoices 2026-03-31 april.pdf",
+                                    "invoices 2026-03-31 march.pdf"]),
+    ("", ["2025/dec.pdf", "april.pdf", "march.pdf"]),
+])
+def test_results_are_named_as_asked(folder, pattern, names):
+    import time
+    day = time.mktime((2026, 3, 31, 12, 0, 0, 0, 0, -1))
+    for p in folder.rglob("*.pdf"):
+        os.utime(p, (day, day))
+    res = S.batch_process(NUMBERS, folder=str(folder), recursive=True, name_pattern=pattern)
+    dest = folder / "processed"
+    assert res["done"] == 3 and _rel(dest.rglob("*.pdf"), dest) == names
+
+
+@pytest.mark.parametrize("pattern, said", [
+    ("redacted", "must have {name}"), ("{name}{n}", "{name}, {folder} and {modified} only"),
+    ("{name", "only"), ("{name}}", "only"), ("{name!r}", "only"), ("{name.__class__}", "only"),
+    ("../{name}", "can't start with a dot"), ("a/{name}", "can't start with a dot"),
+    (".{name}", "can't start with a dot"), ("a\\{name}", "can't start"), ("{name}\x00", "can't"),
+    ("{name}" + "x" * 100, "at most 100"), ("{name}-" + "\u00e9" * 93 + "{name}", "at most 100"),
+])
+def test_a_pattern_that_isnt_a_file_name_is_refused(folder, pattern, said):
+    with pytest.raises(S.ToolError) as raised:
+        S.batch_process(NUMBERS, folder=str(folder), name_pattern=pattern)
+    assert said in str(raised.value)
+    assert not (folder / "processed").exists()
+
+
+def test_a_name_made_too_long_is_refused_before_anything_runs(tmp_path):
+    _make_pdf(tmp_path / ("x" * 240 + ".pdf"), 1)
+    with pytest.raises(S.ToolError, match="too long a name"):
+        S.batch_process(NUMBERS, folder=str(tmp_path), name_pattern="{name}-with-page-numbers")
+    assert not (tmp_path / "processed").exists()
+
+
+def test_a_pdfs_own_name_is_never_read_as_a_pattern(tmp_path):
+    _make_pdf(tmp_path / "{folder}{x}.pdf", 1)
+    res = S.batch_process(NUMBERS, folder=str(tmp_path), name_pattern="{name}-n")
+    assert os.path.basename(res["files"][0]["output"]) == "{folder}{x}-n.pdf"
+
+
+def test_a_file_whose_date_cannot_be_read_is_said(tmp_path):
+    with pytest.raises(S.PdfUserError, match="last changed"):
+        S._result_name(tmp_path / "gone.pdf", "{name}")
+
+
 def test_one_bad_file_fails_alone(folder):
     _junk(folder / "broken.pdf")
     res = S.batch_process(NUMBERS, folder=str(folder))

@@ -1911,6 +1911,24 @@ def test_a_workflow_runs_on_a_folder(app, tmp_path):
     assert (folder / "processed" / "old" / "dec.pdf").exists()
 
 
+def test_results_are_named_as_typed_and_saved_with_the_workflow(app, tmp_path):
+    folder = tmp_path / "statements"
+    pdfs(folder, "jan.pdf")
+    show(app, "batch_process")
+    app.api.picks.append(str(folder))
+    field(app, "folder").locator("button").click()
+    add_step(app, "optimize_pdf")
+    field(app, "name_pattern").locator("input").fill("{name}-small")
+    run(app)
+    assert (folder / "processed" / "jan-small.pdf").exists()
+    save_as(app, "Small")
+    open_saved(app)
+    assert "Names results {name}-small" in card(app, "Small").inner_text()
+    card(app, "Small").locator("[data-open]").click()
+    app.wait_for_selector("[data-saved-notice]")
+    assert field(app, "name_pattern").locator("input").input_value() == "{name}-small"
+
+
 def test_a_workflow_lists_each_pdf_that_failed(app, tmp_path):
     good, = pdfs(tmp_path, "good.pdf")
     bad = tmp_path / "bad.pdf"
