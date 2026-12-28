@@ -430,6 +430,9 @@ body.dragging .drop-veil { display: grid; }
 .workflow-main { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 2px; }
 .workflow-main .bad { color: var(--bad); font-size: 13px; }
 .watching { color: var(--accent); font-size: 13px; font-weight: 600; }
+[data-watch-status] { flex-basis: 100%; font-size: 13px; }
+[data-watch-status]:empty { display: none; }
+[data-watch-status] .bad { color: var(--bad); }
 [data-watch-status] details { margin-top: 6px; }
 [data-watch-status] summary { cursor: pointer; font-size: 13px; }
 .workflow-main .muted { font-size: 13px; overflow-wrap: anywhere; }

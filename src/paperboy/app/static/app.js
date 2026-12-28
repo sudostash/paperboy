@@ -1949,8 +1949,8 @@
                                          text: `Saves into ${wf.options.output_dir}${wf.options.overwrite ? ", replacing files already there: open it to run" : ""}` })
         : h("div", { class: "muted", "data-saves-into": "", text: `Saves into ${resultsFolder(wf)}` }),
       wf.options.name_pattern ? h("div", { class: "muted", text: `Names results ${wf.options.name_pattern}` }) : null,
-      note.textContent ? note : null, watchStatus),
-      actions);
+      note.textContent ? note : null),
+      actions, watchStatus || "");
     return card;
   }
 
