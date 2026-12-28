@@ -2407,7 +2407,10 @@ def _batch_jobs(folder, input_paths, recursive: bool, output_dir, replace: bool
     PDFs came from. No output may be an input, or the same as another, or (unless
     overwriting) exist already."""
     base, files = _batch_files(folder, input_paths, recursive)
-    shared = resolve(str(base / BATCH_FOLDER), SETTINGS)
+    try:
+        shared = resolve(str(base / BATCH_FOLDER), SETTINGS)
+    except PdfUserError:   # it leads out of the root: nothing of this batch's is there
+        shared = None
     dest = resolve(output_dir or str(base / BATCH_FOLDER / (_BATCH_OWN_FOLDER.get() or "")),
                    SETTINGS)
     if dest.exists() and not dest.is_dir():
@@ -2415,7 +2418,7 @@ def _batch_jobs(folder, input_paths, recursive: bool, output_dir, replace: bool
     if folder is not None:
         # Earlier results aren't run again: those in the output folder and, when that is
         # inside "processed", everyone else's there.
-        results = shared if _inside(dest, shared) else dest
+        results = shared if shared and _inside(dest, shared) else dest
         if _inside(results, base):
             files = [f for f in files if not _inside(f, results)]
         if not files:

@@ -99,10 +99,10 @@ def folder_name(name: str, limit: int = MAX_FOLDER_BYTES) -> str:
     """A workflow's name as the name of its results folder: one folder, on any system
     (never a path, a hidden folder or a name Windows keeps for itself)."""
     text = _NOT_IN_FOLDER.sub("-", unicodedata.normalize("NFC", name))
-    text = text.encode("utf-8")[:limit].decode("utf-8", "ignore")
-    text = text.lstrip(". ").rstrip(". ")
+    text = text.strip(". ")
     if _RESERVED.fullmatch(text):
         text = f"_{text}"
+    text = text.encode("utf-8")[:limit].decode("utf-8", "ignore").rstrip(". ")
     return text or "workflow"
 
 
@@ -222,11 +222,12 @@ def _done(entries) -> dict[str, dict]:
     """What a workflow did, as read from disk: the entries that are right."""
     if not isinstance(entries, dict):
         return {}
-    return {key: {"source": e["source"], "result": e["result"], "steps": e["steps"]}
+    return {key: {k: e[k] for k in ("pdf", "source", "result", "steps")}
             for key, e in entries.items()
             if _DIGEST.fullmatch(key) and isinstance(e, dict)
             and _is_mark(e.get("source")) and _is_mark(e.get("result"))
-            and isinstance(e.get("steps"), str) and _DIGEST.fullmatch(e["steps"])}
+            and all(isinstance(e.get(k), str) and _DIGEST.fullmatch(e[k])
+                    for k in ("pdf", "steps"))}
 
 
 class Store:
@@ -388,9 +389,12 @@ class Store:
             return {}
 
     def note_done(self, workflow_id, new: dict[str, dict]) -> None:
-        """Add to what a workflow has done; the oldest are forgotten past MAX_DONE."""
+        """Add to what a workflow has done; the oldest are forgotten past MAX_DONE. One
+        deleted while it ran keeps nothing."""
         path = self._done_path(workflow_id)
         with self._lock:
+            if not self._path(workflow_id).exists():
+                return
             kept = self.done(workflow_id)
             for key in new:           # done again: now among the latest
                 kept.pop(key, None)

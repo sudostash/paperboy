@@ -461,7 +461,8 @@ class Api:
 
     def _fingerprinted(self, steps) -> list:
         """Steps as they're compared with an earlier run's: every option, given or not,
-        less the passwords. (Steps that aren't right are refused by the run itself.)"""
+        less the passwords, and with a file they use (a picture to stamp) as it is now.
+        (Steps that aren't right are refused by the run itself.)"""
         server = _server()
         known, runners, out = self._steps(), server._step_runners(), []
         for n, step in enumerate(steps if isinstance(steps, list) else [], 1):
@@ -470,7 +471,10 @@ class Api:
             except server.ToolError:
                 return []
             secret = self._secrets({"tool": tool}, known)
-            out.append([tool, {k: v for k, v in args.items() if k not in secret}])
+            files = {f["name"] for f in known.get(tool, {"fields": []})["fields"]
+                     if f["kind"] == "file"}
+            out.append([tool, {k: [v, done.mark(Path(v))] if v and k in files else v
+                               for k, v in args.items() if k not in secret}])
         return out
 
     @_own_page
