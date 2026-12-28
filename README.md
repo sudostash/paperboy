@@ -167,7 +167,8 @@ report's pages rearranged on their pictures, a proposal stamped DRAFT, a custome
 name, signature and phone number redacted by boxing them on the pages, a bank
 statement's personal details found and redacted, its address left as it was, a copy
 that forbids changes flagged as soon as it's chosen, and a folder of PDFs run through a
-workflow of three steps at once.
+workflow of three steps at once, which is then saved by name and run again from the
+list.
 
 - **What's in it:** 55 of the tools, in nine groups (Workflows, Create, Combine &
   split, Pages, Edit, Protect & privacy, Read & export, Fix & archive, Inspect), with a
@@ -189,6 +190,26 @@ workflow of three steps at once.
   can redact words and patterns, and removing a password uses the one under **More
   options**. This is `batch_process`; picking the folder yourself means it needs no
   `PAPERBOY_ROOT`.
+- **Save a workflow to run again:** under the steps, give it a name and click **Save
+  workflow**. **My workflows** (under Workflows) lists what you've saved, each with its
+  steps and folder, and the folder it saves into if that isn't the usual one. **Run now**
+  runs one on its folder in a click (not one that would replace files in a folder of its
+  own choosing: open that one to run it); **Open** puts it back
+  in the builder to change (**Save changes** keeps the changes, **Save as new** keeps
+  another), and **Delete** asks first. A workflow keeps its steps and their options, the
+  folder (and whether to include its subfolders), where results go, *Stop at the first
+  PDF that fails* and *Replace files that already exist*; tick that last one for a
+  workflow you'll run again on the same folder, or its second run stops because the
+  first run's results are there. It **never keeps a password**: the one Add a password
+  sets is typed again each time (the list says which workflows need it, and those open
+  in the builder rather than run from the list), and PDFs you picked one by one aren't
+  kept. A workflow is a small JSON file in Paperboy's own data folder (`~/Library/
+  Application Support/Paperboy/workflows` on a Mac, `%APPDATA%\Paperboy\workflows` on
+  Windows, `~/.config/paperboy/workflows` on Linux; `PAPERBOY_WORKFLOWS_DIR` puts it
+  elsewhere), private to you on a Mac or Linux. It holds what you typed into the steps, such as
+  words to redact, so treat it as you would the document. Up to 100 can be saved; a
+  file in that folder that isn't a workflow this version can read is left alone and
+  counted on the list.
 - **Review personal data:** drop a PDF (a bank statement, say) and click **Find personal
   data**. Email addresses, phone and card numbers, IBANs, social security and National
   Insurance numbers and dates of birth are found, plus any names, addresses or account
@@ -463,6 +484,7 @@ All configuration is environment variables. Sensible defaults; nothing is requir
 | `PAPERBOY_TESSERACT` | *(auto)* | Path to the `tesseract` binary, used by `ocr_pdf`. |
 | `PAPERBOY_VERAPDF` | *(auto)* | Path to the `verapdf` launcher, used by `convert_to_pdfa`. |
 | `PAPERBOY_LOG_LEVEL` | `INFO` | Logging verbosity (logs go to stderr). |
+| `PAPERBOY_WORKFLOWS_DIR` | *(the app's data folder)* | Where the app keeps saved workflows (see [Save a workflow to run again](#the-app)). |
 | `PAPERBOY_UPDATE_CHECK` | `1` | `0` stops the app looking on GitHub for updates when it runs from a git checkout (see [Open the app from the Desktop](#open-the-app-from-the-desktop-macos)). |
 
 ## Security
@@ -482,6 +504,18 @@ All configuration is environment variables. Sensible defaults; nothing is requir
   that would overwrite a file of yours. git and pip run with fixed arguments, no shell,
   no terminal, time limits and no password prompts; the checkout's git hooks don't run.
   Whoever can push to `main` decides what an update installs, so protect that branch.
+- **Saved workflows hold no passwords, and are checked when read.** The app keeps a
+  workflow's steps and options as a JSON file in its own data folder: named by a random id
+  (never by what you typed, so a name can't become a path), private to its user on a Mac
+  or Linux, written to a temporary file and renamed into place. Passwords a step sets (Add a
+  password) are dropped before saving, and one found in a file someone edited never
+  reaches the page. Each file is checked again as it is read, as data from disk: a size
+  limit, strict types, no links or pipes followed, no characters that don't print in a
+  folder, each step's options checked as a run would check them, an unknown version, tool
+  or option reported rather than run, and a file that isn't right is counted and left
+  alone (at most 100 are kept, counting those). Running one is
+  `batch_process`, with all its own checks. What you typed into the steps (words to
+  redact, say) is in the file in plain text.
 - **Protected stays protected.** Rotating, reordering, splitting, merging, optimizing,
   repairing, flattening, or editing the metadata of a password-protected PDF produces a
   protected output: AES-256, the same user password, and the same permissions. Only
