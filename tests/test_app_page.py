@@ -1976,11 +1976,32 @@ def test_a_scanned_page_is_warned_about_whether_or_not_there_were_matches(app, t
     assert "9, 10 and 2 more have no text" in none
 
 
+def test_attachments_and_an_earlier_copy_are_mentioned(app, tmp_path):
+    import pikepdf
+    for name, text in (("a.pdf", "Dear Priya"), ("b.pdf", "Dear Sam")):
+        path = scan(tmp_path / "in" / name, text)
+        with pikepdf.open(path, allow_overwriting_input=True) as pdf:
+            pdf.attachments["notes.txt"] = b"about Priya"
+            pdf.save(path)
+    old = tmp_path / "in" / "processed" / "b.pdf"
+    scan(old, "from before")
+    show(app, "batch_process")
+    app.api.picks.append(str(tmp_path / "in"))
+    field(app, "folder").locator("button").click()
+    add_step(app, "redact_pdf").locator("[data-field=texts] textarea").fill("Priya")
+    app.check("text=Replace files that already exist")
+    assert "Check 2 PDFs before sharing" in run(app)
+    assert "Its attached file can't be searched" in row(app, "done").inner_text()
+    none = row(app, "no_matches").inner_text()
+    assert "copy from an earlier run is still there" in none and "attached file" in none
+
+
 def test_with_nothing_saved_no_folder_is_offered_and_the_step_is_named(app, tmp_path):
     scan(tmp_path / "in" / "a.pdf", "Dear Priya")
     out = redact_a_folder(app, tmp_path / "in", "Priya", "Zebedee")
     assert out.startswith("0 of 1 PDF done, 1 with no matches") and "Saved in:" not in out
     assert "No matches for step 2" in row(app, "no_matches").inner_text()
+    assert app.locator(".status > div > .callout.warn").count() == 1       # nothing was made
 
 
 def test_a_workflow_stopped_at_a_failure_says_so(app, tmp_path):
