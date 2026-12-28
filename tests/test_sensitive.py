@@ -147,6 +147,8 @@ def test_matches_are_checked_as_the_data_itself_is(kind, text, real):
     ("phone", "555-123-4567 555-987-6543", ["555-123-4567", "555-987-6543"]),
     ("phone", "+44 161 496 0000 100.00", ["+44 161 496 0000"]),
     ("phone", "+44 (0)161 496 0000 12", ["+44 (0)161 496 0000"]),
+    ("phone", "+44 0161 496 0000 12", ["+44 0161 496 0000"]),
+    ("phone", "(555) 123-4567 555-123-4567", ["(555) 123-4567 555-123-4567"]),
     ("phone", "+1 555 123 4567 20.00", ["+1 555 123 4567"]),
     ("phone", "+33 1 23 45 67 89", ["+33 1 23 45 67 89"]),
     ("phone", "01-55-1234-5678", ["01-55-1234-5678"]),
@@ -155,6 +157,14 @@ def test_matches_are_checked_as_the_data_itself_is(kind, text, real):
     ("phone", "2024-01-15 0161 496 0000", ["0161 496 0000"]),
     ("phone", "2024-01-15 100.00 20.00", []),
     ("phone", "12.05 0161 496 0000", ["0161 496 0000"]),
+    ("phone", "0151 12 34 56 78 100.00", ["0151 12 34 56 78"]),
+    ("phone", "012345 123.45 89.10", []), ("phone", "120 340 1500 1600", []),
+    ("phone", "0161 496 0000 \u0663", ["0161 496 0000"]),
+    ("card_number", "4111 1111 1111 1111 \u0663", ["4111 1111 1111 1111"]),
+    ("card_number", "411111 1111111111", ["411111 1111111111"]),
+    ("card_number", "4111 11111111 1111", ["4111 11111111 1111"]),
+    ("card_number", "25 4 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1", ["4 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1"]),
+    ("iban", "GB29 NWBK 6016 1331 9268 19 \u017f", ["GB29 NWBK 6016 1331 9268 19"]),
     ("email", "a@b.co", ["a@b.co"]), ("us_ssn", "000-12-3456", []),
 ])
 def test_what_stands_next_to_a_number_doesnt_hide_it(kind, text, inside):
@@ -248,24 +258,43 @@ def test_an_item_beside_another_goes_too_and_the_page_stays_text(tmp_path, line,
     assert gone not in _text(tmp_path / "o.pdf") and "Kept words" in _text(tmp_path / "o.pdf")
 
 
-def test_what_a_redaction_uncovers_is_redacted_too(tmp_path):
-    """The second is a match only once the first, on its left, has gone."""
-    src = _pdf(tmp_path / "s.pdf", ["alpha secret-beta", "Kept words"])
+def _miss(monkeypatch, times):
+    """Have the first *times* searches miss the card number."""
+    from paperboy.engine import redact as R
+    real, calls = R._run_patterns, []
+
+    def search(patterns, texts, *rest):
+        calls.append(texts)
+        return [m for m in real(patterns, texts, *rest)
+                if len(calls) > times or "4111" not in texts[m[0]][m[2]:m[3]]]
+    monkeypatch.setattr(R, "_run_patterns", search)
+    return R
+
+
+def test_personal_data_found_only_after_redacting_is_redacted_too(tmp_path, monkeypatch):
+    _miss(monkeypatch, 2)              # on the pages, and in the rest of the file
+    src = _pdf(tmp_path / "s.pdf", ["a@example.com 4111 1111 1111 1111", "Kept words"])
     r = S.redact_pdf(str(src), output_path=str(tmp_path / "o.pdf"),
-                     patterns=["alpha", r"(?<!alpha )secret-beta"])
+                     kinds=["email", "card_number"])
     left = _text(tmp_path / "o.pdf")
-    assert "secret" not in left and "beta" not in left and "Kept words" in left
-    assert [m["text"] for m in r["matches"]] == ["alpha", "secret-beta"]
+    assert "1111" not in left and "example" not in left and "Kept words" in left
+    assert r["pages"][0]["method"] == "edited"
 
 
 def test_uncovering_without_end_is_refused(tmp_path, monkeypatch):
-    from paperboy.engine import redact as R
+    R = _miss(monkeypatch, 2)
     monkeypatch.setattr(R, "MAX_ROUNDS", 1)
-    src = _pdf(tmp_path / "s.pdf", ["alpha secret-beta"])
+    src = _pdf(tmp_path / "s.pdf", ["a@example.com 4111 1111 1111 1111"])
     with pytest.raises(S.ToolError, match="more is found beside it"):
         S.redact_pdf(str(src), output_path=str(tmp_path / "o.pdf"),
-                     patterns=["alpha", r"(?<!alpha )secret-beta"])
+                     kinds=["email", "card_number"])
     assert not (tmp_path / "o.pdf").exists()
+
+
+def test_a_pattern_that_always_finds_more_still_makes_a_picture(tmp_path):
+    src = _pdf(tmp_path / "s.pdf", ["one two three"])
+    r = S.redact_pdf(str(src), output_path=str(tmp_path / "o.pdf"), patterns=[r"\w+(?=\s*$)"])
+    assert r["match_count"] == 1 and r["pages"][0]["method"] == "rasterized"
 
 
 def test_personal_data_written_as_html_in_a_comment_goes(tmp_path):

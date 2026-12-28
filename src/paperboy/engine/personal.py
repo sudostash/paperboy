@@ -5,6 +5,7 @@ and to redact them as they are found (redact_pdf's kinds)."""
 from __future__ import annotations
 
 import re
+from itertools import groupby
 
 _MONTH = (r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|"
           r"aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)")
@@ -34,17 +35,21 @@ KINDS: dict[str, tuple[str, str]] = {
               r"(?<![\w+])(?=(?:[^\w\n]{0,3}\d){9})[+(]{0,2}\d+"
               r"(?:[ .-][+(]{0,2}\d+|\)[ .-]?\d+|\(\d+)*(?!\w)"),
 }
-# How card numbers are printed, or (all ones) spaced out letter by letter: other groups of
-# digits that pass the check are likelier references and amounts.
-_CARD_GROUPS = {(4, 4, 4, 4), (4, 4, 4, 4, 1), (4, 4, 4, 4, 2), (4, 4, 4, 4, 3), (4, 6, 5),
-                (4, 6, 4), (4, 4, 5), (4, 4, 4, 3), (8, 8), (6, 13)}
+# How card numbers are printed. Other groups of digits that pass the check are likelier
+# references and amounts; these are taken for a card only with no other number beside them.
+_CARD_GROUPS = {(4, 4, 4, 4), (4, 4, 4, 4, 3), (4, 6, 5), (4, 6, 4)}
+_CARD_ALONE = {(4, 4, 4, 4, 1), (4, 4, 4, 4, 2), (4, 4, 5), (4, 4, 4, 3), (8, 8), (6, 13),
+               (6, 10), (6, 6, 4), (4, 8, 4), (4, 4, 8), (8, 4, 4), (4, 12), (12, 4)}
 # In groups of four (as written, or run together), so a word after it isn't taken in.
 _IBAN = re.compile(r"[A-Z]{2}\d{2}(?: ?[A-Za-z0-9]{4}){2,7}(?: ?[A-Za-z0-9]{1,3})?")
 _PHONE = re.compile(r"\(?\+\d.*|\(?\d{1,5}\)?(?:[ .-]?\(?\d{2,6}\)?){1,5}|0\d{9,10}")
-_US_PHONE = re.compile(r"\d{3}[ .-]\d{3}[ .-]\d{4}")
+# Among other numbers, three groups with only spaces between them must start as a phone
+# number's do.
+_US_PHONE = re.compile(r"\d{3}([.-])\d{3}\1\d{4}|[2-9]\d\d[ .-][2-9]\d\d[ .-]\d{4}")
 # A date beside a number, on its own (not the start of 01-12-2034-5678).
 _DAY = re.compile(r"(?<![\w.+(-])(?:\d{1,2}([.-])\d{1,2}\1(?:19|20)\d\d|(?:19|20)\d\d-\d\d-\d\d)"
                   r"(?![\w]|[.)-]\d)")
+_AMOUNT = re.compile(r"(?<![^ ])\d+\.\d\d(?![^ ])")
 _PHONE_DIGITS = {"1": 11, "44": 12}      # how many a number has after +, where that's fixed
 _MOST_DIGITS = 15                        # in any phone number
 _NI_PREFIXES_BANNED = {"BG", "GB", "KN", "NK", "NT", "TN", "ZZ"}
@@ -108,9 +113,17 @@ def mask(kind: str, text: str) -> str:
 
 def _card_windows(text: str, groups: list[tuple[int, int]]):
     """Each run of groups (first, last + 1) that is a card number, printed as one."""
-    if all(b - a == 1 for a, b in groups) and real("card_number", text):
-        yield 0, len(groups)                       # spaced out letter by letter
+    if tuple(b - a for a, b in groups[:6]) in _CARD_ALONE and real("card_number", text):
+        yield 0, len(groups)
         return
+    beside = not real("card_number", text)
+    first = 0
+    for one, stretch in groupby(range(len(groups)), lambda i: groups[i][1] - groups[i][0] == 1):
+        last = first + len(list(stretch))          # spaced out digit by digit
+        if one and last - first <= 19 and real(
+                "card_number", text[groups[first][0]:groups[last - 1][1]]):
+            yield first, last
+        first = last
     for first in range(len(groups)):
         sizes: tuple = ()
         for last in range(first, min(first + 5, len(groups))):
@@ -118,6 +131,8 @@ def _card_windows(text: str, groups: list[tuple[int, int]]):
             sizes += (b - a,)
             if sum(sizes) > 19:
                 break
+            if beside and text[groups[first][0]] in "017":
+                break                              # among other numbers, not how a card starts
             if (len(sizes) == 1 or sizes in _CARD_GROUPS) \
                     and real("card_number", text[groups[first][0]:b]):
                 yield first, last + 1
@@ -135,53 +150,57 @@ def _iban_windows(text: str, groups: list[tuple[int, int]]):
 
 
 def _most_digits(text: str, start: int, end: int) -> int:
-    """How many digits the phone number starting with the group text[start:end] can have,
-    as far as its start tells."""
-    head = text[start:end]
-    if "+" in head:
+    """How many digits the phone number starting with the group text[start:end] can have:
+    known after +44 and +1."""
+    if "+" in text[start:end]:
         code = _digits(text[start:start + 6])
         for country, n in _PHONE_DIGITS.items():
             if code.startswith(country):           # +44 (0)161 496 0000 has one more
-                return n + ("(0)" in text[start:start + 8])
-        return _MOST_DIGITS
-    return _MOST_DIGITS if head.startswith("00") else 11
+                return n + code.startswith("440")
+    return _MOST_DIGITS
 
 
 def _phone_windows(text: str, groups: list[tuple[int, int]]):
     """Each run of groups that is a phone number. Where one ends among other numbers isn't
-    always known: the longest it can be is taken, so none of it is left."""
-    dates = [m.span() for m in _DAY.finditer(text)]
-    dated, d = [], 0                               # whether each group is part of a date
+    always known: the longest it can be is taken, so none of it is left, up to a date, an
+    amount or the next phone number."""
+    others = sorted([m.span() for m in _DAY.finditer(text)]
+                    + [m.span() for m in _AMOUNT.finditer(text)])
+    apart, d = [], 0                               # whether each group is part of one
     for a, _ in groups:
-        while d < len(dates) and dates[d][1] <= a:
+        while d < len(others) and others[d][1] <= a:
             d += 1
-        dated.append(d < len(dates) and dates[d][0] <= a)
-    if not dates and real("phone", text) and _PHONE.fullmatch(text) and not (
-            "+" in text[:2] and len(_digits(text)) > _most_digits(text, *groups[0])):
+        apart.append(d < len(others) and others[d][0] <= a)
+    if not others and real("phone", text) and _PHONE.fullmatch(text) and \
+            len(_digits(text)) <= _most_digits(text, *groups[0]):
         yield 0, len(groups)                       # nothing else beside it
         return
+    fits: dict[int, list[int]] = {}                # where each can end, by its start
     for first, (start, end) in enumerate(groups):
-        head = text[start:end]
-        cents = first and end - start == 2 and text[start - 1] == "." \
-            and text[groups[first - 1][0]] not in "+0("
-        if dated[first] or cents or head.startswith("000"):
+        if apart[first] or text[start:end].startswith("000"):
             continue
-        fits, digits = [], 0                       # (its digits, its last group + 1)
+        digits, most = 0, _most_digits(text, start, end)
         for last in range(first, min(first + 9, len(groups))):
-            if dated[last]:
+            if apart[last]:
                 break
             digits += len(_digits(text[groups[last][0]:groups[last][1]]))
-            if digits > _MOST_DIGITS:
+            if digits > most:
                 break
             part = text[start:groups[last][1]]
             if _US_PHONE.fullmatch(part):
                 yield first, last + 1
-            elif _PHONE.fullmatch(part) and real("phone", part):
-                fits.append((digits, last + 1))
-        if not fits:
+            elif text[start] in "+0(" and _PHONE.fullmatch(part) and real("phone", part):
+                fits.setdefault(first, []).append(last + 1)
+    known = 0                                      # where one of a known length ends
+    for first, lasts in fits.items():
+        if first < known:
             continue
-        most = _most_digits(text, start, end)
-        yield first, next((last for n, last in reversed(fits) if n <= most), fits[-1][1])
+        if _most_digits(text, *groups[first]) < _MOST_DIGITS:
+            known = lasts[-1]
+        following = next((i for i in range(first + 1, lasts[-1]) if i in fits), None)
+        # What the next one starts with is taken with it.
+        yield first, next((n for n in reversed(lasts) if following is None or n <= following),
+                          lasts[-1])
 
 
 _INSIDE = {"card_number": (_card_windows, re.compile(r"\d+")),
@@ -195,11 +214,12 @@ def spans(kind: str, text: str) -> list[tuple[int, int]]:
     are taken."""
     if kind not in _INSIDE:
         return [(0, len(text))] if real(kind, text) else []
-    if not text.isascii():
-        return []
+    if not text.isascii():     # digits of other scripts, say: they aren't part of a number
+        return [(m.start() + a, m.start() + b) for m in re.finditer(r"[\x00-\x7f]+", text)
+                for a, b in spans(kind, m.group())]
     windows, group = _INSIDE[kind]
     groups = [m.span() for m in group.finditer(text)]
-    found = list(windows(text, groups))
+    found = sorted(set(windows(text, groups)))
     taken = [0] * len(groups)
     for first, last in found:
         for i in range(first, last):

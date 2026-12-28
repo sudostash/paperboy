@@ -46,7 +46,7 @@ from .base import (
     worker_env,
 )
 from .extract import _page_resources
-from .personal import KINDS, PATTERN_OF, SEARCHES, mask, spans
+from .personal import KINDS, PATTERN_OF, SEARCHES, mask
 from .redact_content import (
     Areas,
     Budget,
@@ -296,16 +296,8 @@ def _run_once(patterns: list[str], texts: list[str], ignore_case: bool,
                            f"expression: {answer['error']}")
     if answer["truncated"]:
         raise PdfUserError(f"The patterns match more than {MAX_MATCHES} times; make them "
-                           "more specific")
-    found = []
-    for t, p, start, end in answer["matches"]:
-        kind = SEARCHES.get(patterns[p])
-        if kind is None:
-            found.append([t, p, start, end])
-        else:  # personal data: only where it's the real thing, not a look-alike
-            found += [[t, p, start + a, start + b]
-                      for a, b in spans(kind, texts[t][start:end])]
-    return found
+                           "more specific, or redact fewer pages at a time")
+    return answer["matches"]
 
 
 def _find(doc, targets: list[int], texts: list[str], patterns: list[str],
@@ -650,8 +642,7 @@ def _scrub(pdf: pikepdf.Pdf, texts: list[str], patterns: list[str], match_case: 
     renamed = []
     for i, found in spans.items():
         owner, container, key, place, text = entries[i]
-        for start, end in _merge(found)[::-1]:
-            text = text[:start] + REPLACEMENT + text[end:]
+        text = _replaced(text, found)
         container[key] = pikepdf.String(text)
         places.add(place)
         if isinstance(container, pikepdf.Array) and isinstance(owner.get("/Names"),
@@ -675,8 +666,7 @@ def _scrub(pdf: pikepdf.Pdf, texts: list[str], patterns: list[str], match_case: 
             else:
                 del container[key]
         elif found:
-            for start, end in _merge(found)[::-1]:
-                text = text[:start] + REPLACEMENT + text[end:]
+            text = _replaced(text, found)
             container[key] = pikepdf.Stream(pdf, text.encode(codec, "replace"))
         else:
             continue
@@ -737,6 +727,14 @@ def _rebuild_name_trees(pdf: pikepdf.Pdf, renamed: list) -> None:
         keyed.sort(key=lambda item: item[0])
         flat = [x for _, key, value in keyed for x in (key, value)]
         names[tree_key] = pdf.make_indirect(pikepdf.Dictionary(Names=pikepdf.Array(flat)))
+
+
+def _replaced(text: str, spans: list[tuple[int, int]]) -> str:
+    parts, at = [], 0
+    for start, end in _merge(spans):
+        parts += [text[at:start], REPLACEMENT]
+        at = end
+    return "".join(parts) + text[at:]
 
 
 def _merge(spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
@@ -1223,16 +1221,18 @@ def _covered(rect, by) -> bool:
 
 
 def redact_pdf(path: Path, out: Path, settings: Settings, *args, **kwargs) -> RedactResult:
-    """Write a copy with the texts, pattern matches and areas redacted: see _redact. What
-    redacting uncovers (a match that wasn't one while the other stood beside it) is
-    redacted too."""
+    """Write a copy with the texts, pattern matches and areas redacted: see _redact.
+    Personal data that redacting uncovers (found only once what stood beside it has gone)
+    is redacted too."""
     more: list = []
+    deadline = time.monotonic() + REDACT_TIME_LIMIT_S
     for _ in range(MAX_ROUNDS):
         try:
-            return _redact(path, out, settings, *args, **kwargs, more=more)
+            return _redact(path, out, settings, *args, **kwargs, more=more,
+                           deadline=deadline)
         except _Uncovered as exc:
             more += exc.matches
-    raise PdfUserError("Each time what was found is redacted, more is found beside it; "
+    raise PdfUserError("Each time personal data is redacted, more is found beside it; "
                        "nothing was written. Redact it with areas")
 
 
@@ -1254,6 +1254,7 @@ def _redact(
     located: dict[int, list[tuple]] | None = None,
     kinds: list[str] | None = None,
     more: list | tuple = (),
+    deadline: float = 0,
 ) -> RedactResult:
     """Write a copy with the texts, pattern matches and areas redacted. *data*: the
     file's bytes, when the caller has already read (and checked) them. *located*: areas
@@ -1264,7 +1265,6 @@ def _redact(
     texts, patterns = _check_inputs(texts, patterns, fill, rasterize, dpi)
     patterns += [p for p in _kind_patterns(kinds) if p not in patterns]
     paint = None if fill == "none" else fill
-    deadline = time.monotonic() + REDACT_TIME_LIMIT_S
     with open_pdf(path.read_bytes() if data is None else data, settings,
                   password) as pdf:
         require_modify_permission(pdf)
@@ -1382,8 +1382,8 @@ def _redact(
                                       whole_word, deadline)[0]
                     finally:
                         _close(again)
-                    uncovered = [m for m in found
-                                 if not all(_covered(r, wanted[m[0]]) for r in m[3])]
+                    uncovered = [m for m in found if m[1] in SEARCHES
+                                 and not all(_covered(r, wanted[m[0]]) for r in m[3])]
                     if uncovered:
                         raise _Uncovered(uncovered)
                     for index in {m[0] for m in found}:
