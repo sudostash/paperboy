@@ -7,7 +7,7 @@ PDF or the workflow's steps have *changed* since, or it is some *other* file. Th
 never replaced unless the user said to replace files, which runs everything.
 
 What was done is kept beside the workflow (saved.Store.done), as fingerprints: for each
-result, a digest of its path, the PDF's and the result's size and time, and a digest of
+result, digests of its path and the PDF's, the size and time of both, and a digest of
 the steps. It holds no name, path or word of a document, nor anything about a password a
 step sets (so a new password alone doesn't count as a change).
 """
@@ -34,7 +34,7 @@ def digest(value) -> str:
     return hashlib.sha256(data.encode()).hexdigest()[:32]
 
 
-def _mark(path: Path, follow: bool = True) -> list[int] | None:
+def mark(path: Path, follow: bool = True) -> list[int] | None:
     """A file's size and time of change, or None if there is no plain file there."""
     try:
         s = os.stat(path, follow_symlinks=follow)
@@ -50,25 +50,26 @@ class Run:
         self._store, self._id, self._replace = store, workflow_id, replace
         self._steps = digest(steps)
         self._before = store.done(workflow_id)
-        self._sources: dict[str, list[int] | None] = {}
+        self._sources: dict[str, dict | None] = {}
         self.left_out: list[dict] = []
 
     def leave_out(self, src: Path, out: Path) -> bool:
         """Whether *src* isn't to be run, because its result *out* is there already."""
         key = digest(str(out))
-        mark = self._sources[key] = _mark(src)       # as it is before it's run
+        pdf, now = digest(str(src)), mark(src)       # as it is before it's run
+        self._sources[key] = {"pdf": pdf, "source": now} if now else None
         if self._replace or not os.path.lexists(out):
             return False
-        why = self._why(key, mark, out)
+        why = self._why(key, pdf, now, out)
         self.left_out.append({
             "input": str(src), "status": "skipped", "why": why,
             # Only a file this workflow saved is offered to open.
             "output": None if why == OTHER else str(out)})
         return True
 
-    def _why(self, key: str, source: list[int] | None, out: Path) -> str:
+    def _why(self, key: str, pdf: str, source: list[int] | None, out: Path) -> str:
         was = self._before.get(key)
-        if was is None or was["result"] != _mark(out, follow=False):
+        if was is None or was["pdf"] != pdf or was["result"] != mark(out, follow=False):
             return OTHER
         if was["source"] != source:
             return CHANGED
@@ -83,9 +84,9 @@ class Run:
                 continue
             out = Path(f["output"])
             key = digest(str(out))
-            source, result = self._sources.get(key), _mark(out, follow=False)
+            source, result = self._sources.get(key), mark(out, follow=False)
             if source and result:
-                new[key] = {"source": source, "result": result, "steps": self._steps}
+                new[key] = {**source, "result": result, "steps": self._steps}
         if new:
             try:
                 self._store.note_done(self._id, new)

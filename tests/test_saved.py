@@ -554,7 +554,7 @@ def test_one_workflow_is_read_by_its_id(store):
 # --- what a workflow has done ---------------------------------------------------------------
 
 KEY = "c" * 32
-ENTRY = {"source": [10, 20], "result": [30, 40], "steps": "d" * 32}
+ENTRY = {"pdf": "b" * 32, "source": [10, 20], "result": [30, 40], "steps": "d" * 32}
 
 
 def test_what_a_workflow_did_is_kept_beside_it_and_goes_with_it(store):
@@ -566,6 +566,13 @@ def test_what_a_workflow_did_is_kept_beside_it_and_goes_with_it(store):
     records, unread = store.list()
     assert len(records) == 1 and unread == 0                    # it isn't taken for a workflow
     store.delete(wf["id"])
+    assert list(store.directory.iterdir()) == []
+
+
+def test_a_workflow_deleted_while_it_ran_leaves_nothing_behind(store):
+    wf = store.save("One", STEPS)
+    store.delete(wf["id"])
+    store.note_done(wf["id"], {KEY: ENTRY})
     assert list(store.directory.iterdir()) == []
 
 
@@ -584,6 +591,7 @@ def test_only_the_latest_results_are_remembered(store, monkeypatch):
     {KEY: 5}, {"../x": ENTRY}, {KEY: {**ENTRY, "source": None}},
     {KEY: {**ENTRY, "result": [1]}}, {KEY: {**ENTRY, "result": [1, True]}},
     {KEY: {**ENTRY, "steps": "short"}}, {KEY: {**ENTRY, "steps": 5}},
+    {KEY: {**ENTRY, "pdf": "../x"}}, {KEY: {k: v for k, v in ENTRY.items() if k != "pdf"}},
 ])
 def test_a_record_of_what_was_done_that_isnt_right_counts_as_nothing(store, content):
     put(store, "a" * 32 + ".done", content)
