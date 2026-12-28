@@ -22,8 +22,11 @@ All notable changes to this project are documented here. The format follows
   doesn't stop for it. Whether or not there were matches, a PDF with pages that have no
   text (scans) now carries a warning, since the words could still be on them: the result
   says which pages, and to add *Make text searchable (OCR)* first. So does one whose title,
-  bookmarks or comments hold the words when its pages don't. `batch_process` reports a
-  `no_matches` status and count, and `pages_without_text` and `found_in` for each file;
+  bookmarks or comments hold the words when its pages don't, and one with attachments
+  (which can't be searched). `batch_process` reports a
+  `no_matches` status and count, and `pages_without_text`, `found_in`,
+  `attachments_not_searched` and `elsewhere_unchecked` for each file, and `earlier_output`
+  where an earlier result was left in place;
   `redact_pdf`'s "nothing to redact" also says where else in the file the words are.
 - Saved workflows run only what's new, in the app: add PDFs to the folder and click **Run
   now** again, and only those it hasn't done are run, instead of an error saying the

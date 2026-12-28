@@ -2312,7 +2312,8 @@ def _run_plan(src: Path, plan: list, out: Path, replace: bool, password: str | N
                                     str(exc).replace(str(current), "the PDF"))
                     if isinstance(exc, NoMatches):
                         raise NoMatches(f"Step {n} ({tool}): {detail}",
-                                        exc.pages_without_text, exc.found_in) from exc
+                                        exc.pages_without_text, exc.found_in,
+                                        exc.attachments, exc.unchecked) from exc
                     raise PdfUserError(f"Step {n} ({tool}) failed: {detail}") from exc
                 if made.stat().st_size > SETTINGS.max_file_bytes:
                     raise PdfUserError(
@@ -2421,7 +2422,10 @@ def _batch_jobs(folder, input_paths, recursive: bool, output_dir, replace: bool
     PDFs came from. No output may be an input, or the same as another, or (unless
     overwriting) exist already."""
     base, files = _batch_files(folder, input_paths, recursive)
-    shared = resolve(str(base / BATCH_FOLDER), SETTINGS)
+    try:
+        shared = resolve(str(base / BATCH_FOLDER), SETTINGS)
+    except PdfUserError:   # it leads out of the root: nothing of this batch's is there
+        shared = None
     dest = resolve(output_dir or str(base / BATCH_FOLDER / (_BATCH_OWN_FOLDER.get() or "")),
                    SETTINGS)
     if dest.exists() and not dest.is_dir():
@@ -2429,7 +2433,7 @@ def _batch_jobs(folder, input_paths, recursive: bool, output_dir, replace: bool
     if folder is not None:
         # Earlier results aren't run again: those in the output folder and, when that is
         # inside "processed", everyone else's there.
-        results = shared if _inside(dest, shared) else dest
+        results = shared if shared and _inside(dest, shared) else dest
         if _inside(results, base):
             files = [f for f in files if not _inside(f, results)]
         if not files:
@@ -2497,14 +2501,22 @@ def _batch_subject(kwargs: dict, tool: str) -> tuple[str, str]:
 def _skipped(name: Path, status: str, error: str | None) -> dict:
     return {"input": str(name), "output": None, "status": status, "error": error,
             "steps": [], "pages_without_text": [], "found_in": [],
+            "attachments_not_searched": 0, "elsewhere_unchecked": False, "earlier_output": None,
             "password_protected": False, "permissions_restricted": False,
             "user_password_changed": False}
 
 
-def _unsearched(steps: list[dict]) -> list[int]:
-    """The pages a finished file's redact_pdf steps had no text to search on."""
-    return sorted({page for s in steps if s["tool"] == "redact_pdf"
-                   for page in s["result"]["pages_without_text"]})
+def _unsearched(steps: list[dict]) -> dict:
+    """What a finished file's redact_pdf steps couldn't search: pages with no text, and
+    attachments (unless a later step removed them)."""
+    pages, attached = set(), 0
+    for s in steps:
+        if s["tool"] == "redact_pdf":
+            pages.update(s["result"]["pages_without_text"])
+            attached = s["result"]["attachments_not_searched"]
+        elif s["tool"] == "sanitize_pdf" and s["result"]["removed"]["embedded_files"]:
+            attached = 0
+    return {"pages_without_text": sorted(pages), "attachments_not_searched": attached}
 
 
 @_tool(_writes("Batch process"))
@@ -2573,13 +2585,17 @@ def batch_process(
             elif isinstance(exc, NoMatches):
                 files.append({**_skipped(name, "no_matches", str(exc)),
                               "pages_without_text": exc.pages_without_text,
-                              "found_in": exc.found_in})
+                              "found_in": exc.found_in,
+                              "attachments_not_searched": exc.attachments,
+                              "elsewhere_unchecked": exc.unchecked})
             elif isinstance(exc, PdfUserError):
                 files.append(_skipped(name, "failed", str(exc)))
             else:  # one file's surprise mustn't lose the others' results
                 logger.exception("Unexpected error in batch_process")
                 files.append(_skipped(name, "failed", "Internal error; details were "
                                                       "logged by the server"))
+            if os.path.lexists(out):
+                files[-1]["earlier_output"] = str(out)
             for d in made:  # folders made for this file alone, deepest first
                 try:
                     d.rmdir()
@@ -2587,8 +2603,8 @@ def batch_process(
                     break
         else:
             files.append({"input": str(name), "output": str(out), "status": "done",
-                          "error": None, "pages_without_text": _unsearched(ran["steps"]),
-                          "found_in": [], **ran})
+                          "error": None, "found_in": [], "elsewhere_unchecked": False,
+                          "earlier_output": None, **_unsearched(ran["steps"]), **ran})
             continue
         if stop_on_error and files[-1]["status"] == "failed":
             stopped = f"{_label(name)} failed (stop_on_error)"
