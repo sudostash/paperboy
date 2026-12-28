@@ -7,8 +7,7 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
-- Starter workflows, under **My workflows** in the app: *Prepare to share*, *Ready for
-  signing*, *Small enough to email*, *Stamp as draft* and *Make scans searchable*. **Use**
+- Starter workflows, under **My workflows** in the app: *Prepare to share*, *Lock a filled-in form*, *Small enough to email*, *Stamp as draft* and *Make scans searchable*. **Use**
   opens one in the builder with its steps filled in, to change, try, run or save.
 - **Try it on one PDF**, for workflows in the app: runs the steps on the first PDF (a new
   one first, for a saved workflow) and shows its first page before and after, with **Open
