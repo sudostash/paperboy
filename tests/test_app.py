@@ -24,6 +24,7 @@ from paperboy import server
 from paperboy.app import api as A
 from paperboy.app import catalog as C
 from paperboy.app import window as W
+from paperboy.errors import PdfUserError
 from paperboy.results import Bookmark, CommentInput, TextEdit
 
 ROWS = {("edit_text", "edits"): TextEdit, ("set_outline", "entries"): Bookmark,
@@ -1743,6 +1744,125 @@ def test_a_saved_workflow_saves_where_it_is_told_if_it_is(api, tmp_path):
     wf = api.save_workflow("Out", WATERMARK, {"folder": str(folder), "output_dir": str(out)})
     assert run_saved(api, wf["saved"])["result"]["output_dir"] == str(out.resolve())
     assert (out / "a.pdf").exists() and not (folder / "processed").exists()
+
+
+def ran(result) -> dict[str, str]:
+    """Each PDF of a run by name, with its status, or why it was left out."""
+    return {Path(f["input"]).name: f.get("why") or f["status"] for f in result["files"]}
+
+
+@pytest.fixture
+def monthly(api, tmp_path):
+    """A saved workflow run once on a folder of one PDF: (the workflow, the folder)."""
+    folder = tmp_path / "statements"
+    folder.mkdir()
+    _make_pdf_at(folder / "jan.pdf")
+    wf = api.save_workflow("Monthly", WATERMARK, {"folder": str(folder)})["saved"]
+    assert ran(run_saved(api, wf)["result"]) == {"jan.pdf": "done"}
+    return wf, folder
+
+
+def test_a_saved_workflow_run_again_runs_only_whats_new(api, monthly):
+    wf, folder = monthly
+    first = (folder / "processed" / "Monthly" / "jan.pdf")
+    before = first.stat().st_mtime_ns
+    _make_pdf_at(folder / "feb.pdf")
+    result = run_saved(api, wf)["result"]
+    assert ran(result) == {"feb.pdf": "done", "jan.pdf": "done"}
+    assert (result["done"], result["failed"], result["skipped"]) == (1, 0, 1)
+    assert result["files"][1] == {"input": str((folder / "jan.pdf").resolve()), "why": "done",
+                                  "status": "skipped", "output": str(first.resolve())}
+    assert first.stat().st_mtime_ns == before
+    assert first.resolve() in api._made                    # its earlier result may be opened
+    result = run_saved(api, wf)["result"]                                   # nothing new
+    assert (result["done"], result["skipped"]) == (0, 2)
+    assert server._BATCH_LEAVE_OUT.get() is None
+
+
+def test_what_was_done_is_remembered_when_the_app_is_opened_again(api, settings, monthly):
+    wf, folder = monthly
+    again = A.Api(settings)
+    assert run_saved(again, wf)["result"]["skipped"] == 1
+
+
+def test_a_pdf_changed_since_is_said_not_replaced(api, monthly):
+    wf, folder = monthly
+    result = folder / "processed" / "Monthly" / "jan.pdf"
+    before = result.read_bytes()
+    (folder / "jan.pdf").unlink()
+    _make_pdf_at(folder / "jan.pdf")
+    os.utime(folder / "jan.pdf", (1, 1))         # even one older than the last
+    assert ran(run_saved(api, wf)["result"]) == {"jan.pdf": "changed"}
+    assert result.read_bytes() == before
+    again = run_saved(api, wf, overwrite=True)["result"]
+    assert (again["done"], again["skipped"]) == (1, 0)
+    assert ran(run_saved(api, wf)["result"]) == {"jan.pdf": "done"}          # up to date
+
+
+def test_results_of_other_steps_are_said_not_taken_for_these(api, monthly):
+    wf, _ = monthly
+    protect = [*WATERMARK, {"tool": "encrypt_pdf", "args": {"user_password": "s3cret-pw"}}]
+    assert ran(run_saved(api, wf, steps=protect)["result"]) == {"jan.pdf": "steps"}
+    assert run_saved(api, wf, steps=protect, overwrite=True)["result"]["done"] == 1
+    # Steps are the same however their options are given, and a password isn't one kept.
+    protect[0] = {"tool": "add_watermark", "args": {"opacity": 0.2, "text": "DRAFT"}}
+    protect[-1] = {"tool": "encrypt_pdf", "args": {"user_password": "another-pw"}}
+    assert ran(run_saved(api, wf, steps=protect)["result"]) == {"jan.pdf": "done"}
+    kept = b"".join(p.read_bytes() for p in api._saved.directory.iterdir())
+    for secret in (b"s3cret-pw", b"another-pw", b"jan.pdf"):
+        assert secret not in kept
+
+
+def test_a_file_the_workflow_didnt_save_is_left_alone(api, monthly):
+    wf, folder = monthly
+    theirs = folder / "processed" / "Monthly" / "jan.pdf"
+    theirs.write_bytes(b"something else")
+    result = run_saved(api, wf)["result"]
+    assert ran(result) == {"jan.pdf": "other"} and result["files"][0]["output"] is None
+    assert theirs.read_bytes() == b"something else"
+
+
+def test_a_result_that_was_removed_is_made_again(api, monthly):
+    wf, folder = monthly
+    (folder / "processed" / "Monthly" / "jan.pdf").unlink()
+    assert run_saved(api, wf)["result"]["done"] == 1
+
+
+def test_a_pdf_that_failed_is_tried_again(api, monthly):
+    wf, folder = monthly
+    (folder / "bad.pdf").write_bytes(b"not a PDF")
+    assert ran(run_saved(api, wf)["result"]) == {"bad.pdf": "failed", "jan.pdf": "done"}
+    _make_pdf_at(folder / "bad.pdf")
+    assert ran(run_saved(api, wf)["result"]) == {"bad.pdf": "done", "jan.pdf": "done"}
+
+
+def test_the_most_pdfs_counts_only_those_to_run(api, monthly, monkeypatch):
+    wf, folder = monthly
+    monkeypatch.setattr(server, "BATCH_MAX_FILES", 2)
+    for name in ("feb.pdf", "mar.pdf"):
+        _make_pdf_at(folder / name)
+    assert run_saved(api, wf)["result"]["done"] == 2                    # with jan, three
+    for name in ("apr.pdf", "may.pdf", "jun.pdf"):
+        _make_pdf_at(folder / name)
+    assert "has 3 PDFs to run; a workflow can run on at most 2" in run_saved(api, wf)["error"]
+
+
+def test_a_run_whose_record_cannot_be_kept_still_succeeds(api, tmp_path, monkeypatch):
+    _make_pdf_at(tmp_path / "a.pdf")
+    wf = api.save_workflow("W", WATERMARK, {"folder": str(tmp_path)})["saved"]
+
+    def fail(*args):
+        raise PdfUserError("disk full")
+    monkeypatch.setattr(api._saved, "note_done", fail)
+    assert run_saved(api, wf)["result"]["done"] == 1
+    assert ran(run_saved(api, wf)["result"]) == {"a.pdf": "other"}       # said, not replaced
+
+
+def test_a_saved_workflows_step_problems_are_still_reported(api, monthly):
+    wf, _ = monthly
+    assert "steps.tool" in run_saved(api, wf, steps=[{"tool": "nope"}])["error"]
+    assert "Step 1 (delete_pages)" in run_saved(api, wf, steps=[{"tool": "delete_pages"}])["error"]
+    assert "error" in run_saved(api, wf, steps=None)
 
 
 @pytest.mark.parametrize("workflow", ["f" * 32, "../../x", 5, ["x"]])

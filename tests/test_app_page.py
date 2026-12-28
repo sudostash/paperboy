@@ -2332,20 +2332,58 @@ def test_run_now_again_replaces_the_last_results_if_the_workflow_says_to(app, tm
     app.wait_for_selector(".status .callout.good", timeout=60_000)
     open_saved(app)
     card(app, "Keeps").locator("[data-run]").click()           # its folder now has results
-    app.wait_for_selector(".status .callout.bad")
-    assert "already exist" in app.inner_text(".status")
+    app.wait_for_selector(".status .callout.good")
+    assert app.inner_text(".status h2") == "Nothing new to run, 1 already done"
 
 
-def test_running_again_without_replacing_says_what_to_tick(app, tmp_path):
+def test_run_now_again_runs_only_the_pdfs_added_since(app, tmp_path):
     folder = tmp_path / "statements"
     pdfs(folder, "jan.pdf")
-    wf = {"folder": str(folder)}
-    app.api.save_workflow("Once", [{"tool": "optimize_pdf"}], wf)
+    app.api.save_workflow("Monthly", [{"tool": "optimize_pdf"}], {"folder": str(folder)})
     open_saved(app)
-    card(app, "Once").locator("[data-run]").click()
+    assert "only the PDFs it hasn't done yet" in card(app, "Monthly").inner_text()
+    card(app, "Monthly").locator("[data-run]").click()
     app.wait_for_selector(".status .callout.good", timeout=60_000)
+    assert app.inner_text(".status h2") == "1 of 1 PDF done"
+    pdfs(folder, "feb.pdf")
     open_saved(app)
-    card(app, "Once").locator("[data-run]").click()
+    card(app, "Monthly").locator("[data-run]").click()
+    app.wait_for_selector(".status .callout.good", timeout=60_000)
+    assert app.inner_text(".status h2") == "1 of 1 new PDF done, 1 already done"
+    assert app.locator(".workflow-files tbody tr").all_inner_texts() == [
+        "feb.pdf\tSaved Open", "jan.pdf\tAlready done Open"]
+    app.click(".workflow-files button[aria-label='Open the earlier result of jan.pdf']")
+    assert app.api.shown[-1] == ("open", str((folder / "processed/Monthly/jan.pdf").resolve()))
+
+
+def test_results_from_before_a_change_say_so_and_what_to_tick(app, tmp_path):
+    folder = tmp_path / "statements"
+    pdfs(folder, "jan.pdf", "feb.pdf")
+    app.api.save_workflow("Monthly", [{"tool": "optimize_pdf"}], {"folder": str(folder)})
+    open_saved(app)
+    card(app, "Monthly").locator("[data-run]").click()
+    app.wait_for_selector(".status .callout.good", timeout=60_000)
+    add_step(app, "add_page_numbers")                       # not saved, but it's what runs
+    app.click("button.primary")
+    app.wait_for_selector(".status .callout.warn", timeout=60_000)
+    assert app.inner_text(".status h2") == "Nothing new to run, 2 not run again"
+    assert 'tick "Replace files that already exist"' in app.inner_text("[data-stale]")
+    assert "before the workflow's steps changed" in app.inner_text(".workflow-files")
+    app.check(".actions input[type=checkbox]")
+    app.click("button.primary")
+    app.wait_for_selector(".status .callout.good", timeout=60_000)
+    assert app.inner_text(".status h2") == "2 of 2 PDFs done"
+
+
+def test_running_unsaved_steps_again_says_what_to_tick(app, tmp_path):
+    folder = tmp_path / "statements"
+    pdfs(folder, "jan.pdf")
+    show(app, "batch_process")
+    app.api.picks.append(str(folder))
+    field(app, "folder").locator("button").click()
+    add_step(app, "optimize_pdf")
+    run(app)
+    app.click("button.primary")
     app.wait_for_selector(".status .callout.bad")
     said = app.inner_text(".status")
     assert 'tick "Replace files that already exist" to replace them' in said

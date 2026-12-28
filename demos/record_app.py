@@ -273,9 +273,8 @@ def play(page, folder: Path, pause: float) -> None:
     film.point(".workflow-files")
     film.wait(2)
 
-    # Kept by name, to run again: replacing the last results, as a rerun does, then run
-    # from the list on the same folder.
-    film.click(".actions label.check")
+    # Kept by name, to run again from the list on the same folder, into a results folder
+    # of its own. A PDF added since is the only one its next run does.
     film.type(".save-panel input", "Reports to send")
     film.click("[data-save]")
     page.wait_for_selector(".save-status:not(:empty)")
@@ -292,6 +291,13 @@ def play(page, folder: Path, pause: float) -> None:
     page.locator(".status").scroll_into_view_if_needed()
     film.point(".workflow-files")
     film.wait(2.5)
+    demo_pdfs.build(["proposal.pdf"], folder / "To send")
+    film.click("#menu button[data-view=saved]")
+    film.click("[data-run]")
+    page.wait_for_selector(".status .callout h2:has-text('new PDF')", timeout=60_000)
+    page.locator(".status").scroll_into_view_if_needed()
+    film.point(".workflow-files")
+    film.wait(3)
 
 
 def record(out: Path = OUT, headed: bool = False, pause: float = 1.0,

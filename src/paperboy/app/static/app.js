@@ -1851,7 +1851,7 @@
     card.append(h("div", { class: "workflow-main" },
       h("strong", { text: wf.name }),
       h("div", { class: "muted" }, wf.steps.map((s) => title(s.tool)).join(" → ")),
-      where ? h("div", { class: "muted", text: `Runs on ${where}${wf.options.overwrite && !wf.options.output_dir ? ", replacing the results of earlier runs" : ""}` }) : null,
+      where ? h("div", { class: "muted", text: `Runs on ${where}${!wf.options.overwrite ? ": only the PDFs it hasn't done yet" : wf.options.output_dir ? "" : ", replacing the results of earlier runs"}` }) : null,
       wf.options.output_dir ? h("div", { class: "muted", "data-saves-into": "",
                                          text: `Saves into ${wf.options.output_dir}${wf.options.overwrite ? ", replacing files already there: open it to run" : ""}` })
         : h("div", { class: "muted", "data-saves-into": "", text: `Saves into ${resultsFolder(wf)}` }),
@@ -1941,11 +1941,26 @@
                     onclick: () => api.reveal(path) }));
   }
 
+  // Why a saved workflow left a PDF out (Python's done.py).
+  const LEFT_OUT = {
+    done: "Already done",
+    changed: "Not run again: this PDF changed after its result was saved",
+    steps: "Not run again: its result was saved before the workflow's steps changed",
+    other: "Not run: another file is where its result goes",
+  };
+
   // A workflow's results: how many were done, and each PDF's.
   function workflowResult(result) {
     const files = Array.isArray(result.files) ? result.files : [];
-    const n = files.length;
-    const said = [`${result.done} of ${n} ${n === 1 ? "PDF" : "PDFs"} done`];
+    const skipped = files.filter((f) => f.status === "skipped");
+    const before = skipped.filter((f) => f.why === "done").length;
+    const stale = skipped.length - before;       // a result is there, and not of these
+    const n = files.length - skipped.length;
+    const said = [n || !skipped.length
+      ? `${result.done} of ${n} ${skipped.length ? "new " : ""}${n === 1 ? "PDF" : "PDFs"} done`
+      : "Nothing new to run"];
+    if (before) said.push(`${before} already done`);
+    if (stale) said.push(`${stale} not run again`);
     if (result.failed) said.push(`${result.failed} failed`);
     if (result.not_run) said.push(`${result.not_run} not run`);
     const rows = files.map((f) => h("tr", { "data-status": f.status },
@@ -1955,12 +1970,20 @@
             h("button", { type: "button", class: "btn small", text: "Open",
                           "aria-label": `Open the result of ${basename(f.input)}`,
                           onclick: () => api.open(f.output) }))
+        : f.status === "skipped"
+        ? h("span", {}, h("span", { class: "muted", text: LEFT_OUT[f.why] + " " }),
+            f.output ? h("button", { type: "button", class: "btn small", text: "Open",
+                                     "aria-label": `Open the earlier result of ${basename(f.input)}`,
+                                     onclick: () => api.open(f.output) }) : null)
         : h("span", { class: f.status === "failed" ? "bad" : "muted",
                       text: f.status === "failed" ? f.error || "Failed" : "Not run" }))));
     return h("div", {},
-      h("div", { class: `callout ${result.failed || result.not_run ? "warn" : "good"}` },
+      h("div", { class: `callout ${result.failed || result.not_run || stale ? "warn" : "good"}` },
         h("h2", { text: said.join(", ") }),
         result.stopped ? h("p", { text: `${result.stopped}, so the rest weren't run.` }) : null,
+        stale ? h("p", { "data-stale": "", text: `${stale === 1 ? "One PDF's result is" : `${stale} PDFs' results are`} ` +
+          "from before something changed (see below). To run " + (stale === 1 ? "it" : "them") +
+          ' again, tick "Replace files that already exist": that runs every PDF.' }) : null,
         h("div", {}, "Saved in:"), savedRow(result.output_dir, true)),
       h("div", { class: "table-wrap" }, h("table", { class: "result-table workflow-files" },
         h("thead", {}, h("tr", {}, h("th", { text: "PDF" }), h("th", { text: "Result" }))),

@@ -45,7 +45,7 @@ from pydantic_core import to_jsonable_python
 from .. import __version__
 from ..config import Settings
 from ..errors import PdfUserError
-from . import catalog, saved
+from . import catalog, done, saved
 
 logger = logging.getLogger("paperboy.app")
 
@@ -397,11 +397,13 @@ class Api:
         """Run a workflow on the PDFs chosen, or on every PDF in the folder chosen (and
         its subfolders, if args["recursive"]), noting how far it has got for
         workflow_progress. args["workflow"] is the id of the saved workflow it is, if it
-        is one: its results go in its own folder. One runs at a time."""
+        is one: its results go in its own folder, and it runs only the PDFs it hasn't
+        done, unless args["overwrite"]; those left out are listed in the result's files
+        as "skipped", with why (see done.py). One runs at a time."""
         from ..paths import resolve
         args = dict(args)
         server = _server()
-        chosen = own = None
+        chosen = own = before = None
         workflow = args.pop("workflow", None)
         if workflow is not None:
             try:
@@ -424,6 +426,9 @@ class Api:
         else:
             args.pop("folder", None)
             args.pop("recursive", None)
+        if own is not None:
+            before = done.Run(self._saved, workflow, self._fingerprinted(args.get("steps")),
+                              bool(args.get("overwrite")))
         with self._lock:
             if self._progress is not None:
                 return {"error": "A workflow is already running: wait for it to finish"}
@@ -435,9 +440,11 @@ class Api:
         reporting = server._PROGRESS.set(note)
         listing = server._LIST_ROOT.set(chosen)
         saving = server._BATCH_OWN_FOLDER.set(own)
+        leaving = server._BATCH_LEAVE_OUT.set(before.leave_out if before else None)
         try:
             reply = self._call("batch_process", args)
         finally:
+            server._BATCH_LEAVE_OUT.reset(leaving)
             server._BATCH_OWN_FOLDER.reset(saving)
             server._LIST_ROOT.reset(listing)
             server._PROGRESS.reset(reporting)
@@ -446,7 +453,25 @@ class Api:
         if "error" in reply:                     # said as the app's screen says it
             for server_said, app_says in WORKFLOW_WORDS:
                 reply["error"] = reply["error"].replace(server_said, app_says)
+        elif before is not None:
+            before.finish(reply["result"]["files"])
+            reply["result"]["files"] += before.left_out
+            reply["result"]["skipped"] = len(before.left_out)
         return reply
+
+    def _fingerprinted(self, steps) -> list:
+        """Steps as they're compared with an earlier run's: every option, given or not,
+        less the passwords. (Steps that aren't right are refused by the run itself.)"""
+        server = _server()
+        known, runners, out = self._steps(), server._step_runners(), []
+        for n, step in enumerate(steps if isinstance(steps, list) else [], 1):
+            try:
+                tool, args = server._step_args(n, step, runners)
+            except server.ToolError:
+                return []
+            secret = self._secrets({"tool": tool}, known)
+            out.append([tool, {k: v for k, v in args.items() if k not in secret}])
+        return out
 
     @_own_page
     def workflow_progress(self) -> dict | None:
