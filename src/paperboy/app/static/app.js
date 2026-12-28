@@ -1957,12 +1957,15 @@
 
   // An earlier result with some of its PDFs run again: each PDF as it now stands.
   function combined(before, now) {
-    const fresh = new Map(now.files.map((f) => [f.input, f]));
-    const files = before.files.map((f) => fresh.get(f.input) || f);
+    // Each result keeps the folder and the steps of its own run: the form may have
+    // changed in between.
+    const from = (run) => run.files.map((f) => ({ folder: run.output_dir, ran: run.ran, ...f }));
+    const fresh = new Map(from(now).map((f) => [f.input, f]));
+    const files = from(before).map((f) => fresh.get(f.input) || f);
     const count = (s) => files.filter((f) => f.status === s).length;
-    // The form may have changed in between: another folder, or other steps.
-    const folders = [...new Set([...(before.folders || [before.output_dir]), now.output_dir])];
-    return { ...now, files, folders, mixed: before.mixed || before.ran !== now.ran, done: count("done"), no_matches: count("no_matches"),
+    const folders = [...new Set(files.filter((f) => f.output).map((f) => f.folder))];
+    const ran = new Set(files.filter((f) => f.status !== "skipped").map((f) => f.ran));
+    return { ...now, files, folders: folders.length ? folders : [now.output_dir], mixed: ran.size > 1, done: count("done"), no_matches: count("no_matches"),
              failed: count("failed"), not_run: count("not_run"), skipped: count("skipped") };
   }
 
