@@ -288,8 +288,8 @@ def _run_once(patterns: list[str], texts: list[str], ignore_case: bool,
         proc = None
     if proc is None or proc.returncode != 0:
         raise PdfUserError("The patterns took too long to match this document (some "
-                           "patterns can take very long on some text); make them simpler. "
-                           "Nothing was written")
+                           "patterns can take very long on some text); make them simpler, or "
+                           "search fewer pages at a time. Nothing was written")
     answer = json.loads(proc.stdout)
     if "invalid" in answer:
         raise PdfUserError(f"Pattern {answer['invalid'] + 1} is not a valid regular "
