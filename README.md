@@ -196,6 +196,11 @@ list.
   can redact words and patterns, and removing a password uses the one under **More
   options**. This is `batch_process`; picking the folder yourself means it needs no
   `PAPERBOY_ROOT`.
+- **Start from a ready-made workflow:** My workflows also offers *Prepare to share* (hidden
+  data and comments out, then smaller), *Ready for signing* (the same, with form answers
+  fixed into the pages), *Small enough to email*, *Stamp as draft* and *Make scans
+  searchable*. **Use** opens one with its steps filled in; nothing runs until you choose
+  the PDFs and click **Run workflow**. None of them redacts what's on the pages.
 - **Save a workflow to run again:** under the steps, give it a name and click **Save
   workflow**. **My workflows** (under Workflows) lists what you've saved, each with its
   steps and folder, and where it saves: a folder of its own inside `processed`

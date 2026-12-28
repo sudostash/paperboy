@@ -29,6 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "demos"))
 import app_harness  # noqa: E402
 import demo_pdfs  # noqa: E402
 
+from paperboy import server  # noqa: E402
 from paperboy.app import catalog as C  # noqa: E402
 from paperboy.app.api import Api  # noqa: E402
 
@@ -2267,6 +2268,46 @@ def test_with_nothing_saved_the_list_says_how(app):
     app.click("#screen button:has-text('Build a workflow')")
     app.wait_for_selector("#menu button[data-tool=batch_process][aria-current=page]")
     assert app.locator("#menu button[data-view=saved][aria-current=page]").count() == 0
+
+
+def test_a_starter_opens_filled_in_to_run_or_save(app, tmp_path):
+    folder = tmp_path / "in"
+    pdfs(folder, "a.pdf")
+    open_saved(app)
+    assert app.locator("[data-starter]").count() == len(C.STARTERS)
+    text = app.inner_text("[data-starter='Stamp as draft']")
+    assert "Add watermark → Add page numbers" in text
+    app.click("[data-starter='Stamp as draft'] button")
+    app.wait_for_selector("[data-starter-notice]")
+    assert step_titles(app) == ["Add watermark", "Add page numbers"]
+    assert app.input_value(".step[data-step=add_watermark] [data-field=text] input") == "DRAFT"
+    assert app.input_value(".save-panel input") == "Stamp as draft"
+    assert app.inner_text("[data-save]") == "Save workflow" and kept(app) == []   # not saved yet
+    app.api.picks.append(str(folder))
+    field(app, "folder").locator("button").click()
+    sent = sending(app)
+    assert run(app).startswith("1 of 1 PDF done") and "workflow" not in sent[-1]
+    app.click("[data-save]")
+    app.wait_for_selector(".save-status:not(:empty)")
+    assert [w["name"] for w in kept(app)] == ["Stamp as draft"]
+    open_saved(app)
+    assert card(app, "Stamp as draft").locator("[data-run]").count() == 1
+    assert app.locator("[data-starter]").count() == len(C.STARTERS)          # still offered
+
+
+@pytest.mark.parametrize("starter", C.STARTERS, ids=lambda s: s.name)
+def test_every_starters_options_reach_its_form(app, starter):
+    open_saved(app)
+    app.click(f"[data-starter='{starter.name}'] button")
+    app.wait_for_selector("[data-starter-notice]")
+    app.click("[data-save]")
+    app.wait_for_selector(".save-status:not(:empty)")
+    [wf] = kept(app)
+    assert [s["tool"] for s in wf["steps"]] == [s["tool"] for s in starter.steps]
+    # As a run takes them (a form leaves out what's as the tool has it anyway).
+    runners = server._step_runners()
+    assert [server._step_args(1, s, runners) for s in wf["steps"]] == \
+        [server._step_args(1, s, runners) for s in starter.steps]
 
 
 def test_saving_needs_steps_and_a_name(app):

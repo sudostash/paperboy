@@ -1628,6 +1628,36 @@ def test_the_apps_saved_workflows_live_where_the_environment_says(settings, monk
         tmp_path / "other")
 
 
+@pytest.mark.parametrize("starter", C.STARTERS, ids=lambda s: s.name)
+def test_a_starter_is_ready_to_run_and_can_be_saved(api, starter):
+    shown = next(s for s in api.catalog()["starters"] if s["name"] == starter.name)
+    assert shown["about"] and shown["steps"]
+    kept = api.save_workflow(shown["name"], shown["steps"], {"folder": "/f"})["saved"]
+    assert kept["problem"] is None and kept["quick"] is True and kept["steps"] == shown["steps"]
+
+
+def test_starters_have_names_of_their_own():
+    names = [s.name.casefold() for s in C.STARTERS]
+    assert len(names) == len(set(names)) and "prepare to share" in names
+
+
+def test_prepare_to_share_takes_out_hidden_data_and_comments(api, tmp_path):
+    from paperboy import engine
+    src = _make_pdf_at(tmp_path / "a.pdf")
+    with pikepdf.open(src, allow_overwriting_input=True) as pdf:
+        pdf.docinfo["/Author"] = "Priya Shah"
+        pdf.pages[0].Annots = pdf.make_indirect(pikepdf.Array([pikepdf.Dictionary(
+            Type=pikepdf.Name.Annot, Subtype=pikepdf.Name.Text, Rect=[10, 10, 30, 30],
+            Contents="internal note")]))
+        pdf.save(src)
+    steps = api.catalog()["starters"][0]["steps"]
+    result = api.run("batch_process", {"input_paths": [str(src)], "steps": steps})["result"]
+    out = Path(result["files"][0]["output"])
+    with pikepdf.open(out) as pdf:
+        assert "/Author" not in pdf.docinfo and not pdf.pages[0].get("/Annots")
+    assert engine.pdf_info(out, api._settings)["pages"] == 1
+
+
 def test_nothing_is_saved_to_begin_with(api):
     reply = api.saved_workflows()
     assert reply["workflows"] == [] and reply["unreadable"] == 0

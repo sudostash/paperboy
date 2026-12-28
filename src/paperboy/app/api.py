@@ -165,7 +165,8 @@ class Api:
         server = _server()
         screens = [catalog.to_json(s, getattr(server, s.tool)) for s in catalog.SCREENS]
         return {"version": __version__, "groups": list(catalog.GROUPS), "screens": screens,
-                "steps": list(self._steps().values())}
+                "steps": list(self._steps().values()),
+                "starters": [catalog.starter_json(s) for s in catalog.STARTERS]}
 
     @staticmethod
     def _steps() -> dict[str, dict]:

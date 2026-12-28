@@ -702,6 +702,45 @@ STEP_OWN = {"input_path", "output_path", "password", "overwrite"}
 STEP_PER_FILE = {"save", "password", "areas", "formvalues", "findings"}
 
 
+
+
+@dataclass(frozen=True)
+class Starter:
+    """A workflow to start from, on My workflows: opened in the builder with its steps
+    filled in, to change, run or save like any other."""
+    name: str
+    about: str                    # what it does and doesn't do, in a sentence or two
+    steps: tuple[dict, ...]
+
+
+STARTERS: tuple[Starter, ...] = (
+    Starter("Prepare to share", "Takes out what a PDF carries besides its pages (authors, "
+            "scripts, attachments, comments, earlier versions), then makes it smaller. It "
+            "doesn't redact what's on the pages.",
+            ({"tool": "sanitize_pdf", "args": {"remove_comments": True}},
+             {"tool": "optimize_pdf"})),
+    Starter("Ready for signing", "Takes out hidden data and comments, then fixes form answers "
+            "into the pages, so nobody can change them.",
+            ({"tool": "sanitize_pdf", "args": {"remove_comments": True}},
+             {"tool": "flatten_pdf"})),
+    Starter("Small enough to email", "Lowers picture quality only as far as it must to get "
+            "under 7.5 MB, which is about 10 MB once attached.",
+            ({"tool": "optimize_pdf", "args": {"target_size_mb": 7.5, "linearize": False}},)),
+    Starter("Stamp as draft", "DRAFT across every page, and page numbers.",
+            ({"tool": "add_watermark", "args": {"text": "DRAFT"}},
+             {"tool": "add_page_numbers"})),
+    Starter("Make scans searchable", "Recognises the words in scanned pages, so they can be "
+            "searched and copied. Pages that already have text are left as they are.",
+            ({"tool": "ocr_pdf", "args": {"skip_pages_with_text": True}},)),
+)
+
+
+def starter_json(s: Starter) -> dict:
+    return {"name": s.name, "about": s.about,
+            "steps": [{"tool": step["tool"], "args": dict(step.get("args", {}))}
+                      for step in s.steps]}
+
+
 def by_tool() -> dict[str, Screen]:
     return {s.tool: s for s in SCREENS}
 

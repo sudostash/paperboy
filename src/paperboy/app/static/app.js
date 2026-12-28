@@ -1695,7 +1695,7 @@
       preset ? savedNotice(preset, left) : null,
       h("div", { class: "card" }, main,
         more.length ? h("details", { class: "more" }, h("summary", { text: "More options" }), more) : null),
-      tool === "batch_process" ? savePanel() : null,
+      tool === "batch_process" ? savePanel(preset ? preset.name : "") : null,
       h("div", { class: "actions" },
         screen.replaceable ? h("label", { class: "check", for: replaceId }, replace,
                                h("span", { text: "Replace files that already exist" })) : null,
@@ -1725,11 +1725,16 @@
       else if (SAVED_OPTIONS.includes(name)
                && wf.options[name] !== undefined) w.set(wf.options[name]);
     }
-    if (current) current.saved = { id: wf.id, name: wf.name };
+    if (current && wf.id) current.saved = { id: wf.id, name: wf.name };   // a starter isn't saved
     return left;
   }
 
   function savedNotice(wf, left) {
+    if (!wf.id) {
+      return h("div", { class: "callout info", role: "note", "data-starter-notice": "" },
+        h("strong", { text: `${wf.name}. ` }), wf.about,
+        " Choose the PDFs or a folder, change what you like, then Run workflow; Save workflow keeps it under My workflows.");
+    }
     const typed = wf.retype.length ? ` Type again the password for ${wf.retype.join(" and ")}: passwords aren't saved.` : "";
     const lost = left ? ` ${left} of its steps can't be run by this version of Paperboy and were left out.` : "";
     return h("div", { class: `callout ${left || wf.problem ? "warn" : "info"}`, role: "note", "data-saved-notice": "" },
@@ -1741,10 +1746,10 @@
   // Where a saved workflow's results go unless it names a folder: one of its own.
   function resultsFolder(wf) { return `processed/${wf.results}, beside its PDFs`; }
 
-  function savePanel() {
+  function savePanel(suggested) {
     const nameId = id("workflow-name");
     const name = h("input", { class: "input", id: nameId, type: "text", maxlength: "80",
-                              autocomplete: "off", value: current.saved ? current.saved.name : "" });
+                              autocomplete: "off", value: current.saved ? current.saved.name : suggested });
     const say = h("div", { class: "save-status", role: "status", "aria-live": "polite" });
     async function save(replace) {
       const args = collect();
@@ -1807,7 +1812,7 @@
       ? h("div", { class: "callout bad", text: reply && reply.error || "Paperboy couldn't read the saved workflows" })
       : reply.workflows.length ? h("ul", { class: "workflow-list" }, reply.workflows.map((wf) => savedCard(wf, title, reply)))
       : h("div", { class: "callout info" },
-          h("p", { text: "Nothing is saved yet. Build a workflow, give it a name under its steps and choose Save workflow; it will be here to run again." }),
+          h("p", { text: "Nothing is saved yet. Start from one below, or build your own; give it a name under its steps and choose Save workflow, and it will be here to run again." }),
           h("button", { type: "button", class: "btn primary", text: "Build a workflow", onclick: () => show("batch_process") }));
     screen.replaceChildren(h("div", { "data-page": "saved" },
       h("h1", { text: "My workflows" }),
@@ -1816,10 +1821,24 @@
       reply && reply.unreadable ? h("p", { class: "muted", text: reply.unreadable === 1
         ? "1 file in that folder couldn't be read as a workflow and was left as it is."
         : `${reply.unreadable} files in that folder couldn't be read as workflows and were left as they are.` }) : null,
+      starters(title),
       reply && reply.folder ? h("p", { class: "muted", text: `Kept in ${reply.folder}` }) : null));
     const main = document.getElementById("main");
     main.scrollTop = 0;
     main.focus({ preventScroll: true });
+  }
+
+  // Workflows to start from (Python's catalog.STARTERS): opened filled in, not saved.
+  function starters(title) {
+    return h("section", { "data-starters": "", "aria-labelledby": "starters-title" },
+      h("h2", { id: "starters-title", class: "list-title", text: "Start from one of these" }),
+      h("ul", { class: "workflow-list" }, catalog.starters.map((s) =>
+        h("li", { class: "workflow-card", "data-starter": s.name },
+          h("div", { class: "workflow-main" }, h("strong", { text: s.name }),
+            h("div", { class: "muted" }, s.steps.map((x) => title(x.tool)).join(" → ")),
+            h("div", { class: "muted", text: s.about })),
+          h("button", { type: "button", class: "btn small", text: "Use", "aria-label": `Use ${s.name}`,
+                        onclick: () => show("batch_process", { ...s, options: {}, retype: [] }) })))));
   }
 
   function savedCard(wf, title, reply) {
