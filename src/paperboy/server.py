@@ -2461,6 +2461,26 @@ def _result_name(src: Path, pattern: str | None) -> str:
     return name
 
 
+def _outside(files: list[Path], base: Path, folder: Path) -> list[Path]:
+    """The files under *base* that aren't in *folder*, however its name is spelled: on a
+    Mac "Processed" is the same folder as "processed"."""
+    try:
+        there = os.stat(folder)
+    except OSError:                        # there is none: nothing is in it
+        return files
+    known: dict[Path, bool] = {}
+
+    def within(d: Path) -> bool:
+        if d not in known:
+            try:
+                same = os.path.samestat(os.stat(d), there)
+            except OSError:
+                same = d == folder
+            known[d] = same or (d != base and d != d.parent and within(d.parent))
+        return known[d]
+    return [f for f in files if not within(f.parent)]
+
+
 def _batch_sources(folder, input_paths, recursive: bool, output_dir
                    ) -> tuple[Path, Path, list[Path]]:
     """The folder a batch's PDFs came from, the one its results go in, and the PDFs: those
@@ -2483,7 +2503,7 @@ def _batch_sources(folder, input_paths, recursive: bool, output_dir
         # inside "processed", everyone else's there.
         results = shared if shared and _inside(dest, shared) else dest
         if _inside(results, base):
-            files = [f for f in files if not _inside(f, results)]
+            files = _outside(files, base, results)
     return base, dest, files
 
 

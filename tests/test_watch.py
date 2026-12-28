@@ -462,3 +462,51 @@ def test_a_link_out_of_the_folder_isnt_followed(api, folder, tmp_path):
     api.watch_workflow(wf, True)
     _make_pdf(folder / "jan.pdf", 1)
     until(lambda: files(api, wf) == {"jan.pdf": "done"})
+
+
+def test_results_arent_run_again_when_their_folder_is_respelled(api, folder):
+    """On a Mac the workflow still saves into it, under its new name."""
+    wf = kept(api, folder, recursive=True)
+    api.watch_workflow(wf, True)
+    _make_pdf(folder / "jan.pdf", 1)
+    until(lambda: files(api, wf) == {"jan.pdf": "done"})
+    if not (folder / "PROCESSED").exists():
+        pytest.skip("names here differ by their capitals")
+    (folder / "processed").rename(folder / "Processed")
+    time.sleep(0.5)
+    assert [p.name for p in folder.rglob("*.pdf")].count("jan.pdf") == 2
+    assert files(api, wf) == {"jan.pdf": "done"}
+
+
+def test_a_circle_is_seen_however_the_folders_are_spelled(monkeypatch):
+    here = Path("/x/In")
+    a = (here, False, Path("/x/OUT"), Path("/x/OUT"))
+    b = (Path("/x/out"), False, Path("/x/in"), Path("/x/in"))
+    monkeypatch.setattr(A.sys, "platform", "darwin")
+    assert A._feeds(a, b) and A._feeds(b, a)
+    monkeypatch.setattr(A.sys, "platform", "linux")
+    assert not A._feeds(a, b)
+
+
+def test_only_subfolders_that_are_written_to_count(api, folder, tmp_path):
+    into = tmp_path / "into"
+    (into / "sub").mkdir(parents=True)
+    c = api.save_workflow("C", STEPS, {"folder": str(folder), "output_dir": str(into)})
+    d = api.save_workflow("D", STEPS, {"folder": str(into / "sub"), "output_dir": str(folder)})
+    assert "watching" in api.watch_workflow(c["saved"]["id"], True)
+    assert "watching" in api.watch_workflow(d["saved"]["id"], True)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="links")
+def test_an_unused_processed_that_leads_out_doesnt_matter(settings, monkeypatch, tmp_path):
+    import dataclasses
+    inside = tmp_path / "in"
+    (tmp_path / "out").mkdir()
+    inside.mkdir()
+    (inside / "processed").symlink_to(tmp_path / "out")
+    held = dataclasses.replace(settings, root=inside)
+    monkeypatch.setattr(server, "SETTINGS", held)
+    api = A.Api(held, workflows=tmp_path / "kept")
+    wf = kept(api, inside, output_dir=str(inside / "res"))
+    assert "watching" in api.watch_workflow(wf, True)
+    api.watch_workflow(wf, False)

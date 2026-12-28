@@ -37,6 +37,7 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 import warnings
 from pathlib import Path
 from typing import Annotated, Literal
@@ -693,10 +694,15 @@ class Api:
         from ..paths import resolve
         options, server = wf["options"], _server()
         folder = resolve(options["folder"], self._settings)
-        shared = resolve(str(folder / server.BATCH_FOLDER), self._settings)
-        dest = resolve(options.get("output_dir") or str(shared / wf["results"]), self._settings)
+        default = folder / server.BATCH_FOLDER
+        try:
+            shared = resolve(str(default), self._settings)
+        except PdfUserError:                     # it leads out of the root: it isn't used
+            shared = None
+        dest = resolve(options.get("output_dir") or str(default / wf["results"]),
+                       self._settings)
         return (folder, bool(options.get("recursive")), dest,
-                shared if server._inside(dest, shared) else dest)
+                shared if shared and server._inside(dest, shared) else dest)
 
     def _run_watched(self, workflow_id: str, paths: list[str]) -> dict:
         wf = self._watched(workflow_id)
@@ -951,10 +957,19 @@ def _whole(path: str) -> bool:
 def _feeds(a: tuple, b: tuple) -> bool:
     """Whether workflow *a*'s results are PDFs that *b* runs on (see Api._flow)."""
     inside = _server()._inside
-    _, _, dest, _ = a
+    _, deep, dest, _ = a
     folder, recursive, _, left_out = b
-    return (dest == folder or inside(folder, dest) or recursive and inside(dest, folder)) \
-        and not inside(dest, left_out)
+    dest, folder, left_out = map(_spelled, (dest, folder, left_out))
+    return (dest == folder or deep and inside(folder, dest)
+            or recursive and inside(dest, folder)) and not inside(dest, left_out)
+
+
+def _spelled(path: Path) -> Path:
+    """A path as it compares with another: a Mac and Windows take names that differ only in
+    their capitals, or in how an accent is written, for the same."""
+    if sys.platform not in ("darwin", "win32"):
+        return path
+    return Path(unicodedata.normalize("NFC", str(path)).casefold())
 
 
 def _leave_out(only: list[str] | None, before: done.Run | None):
