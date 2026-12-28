@@ -392,3 +392,19 @@ def test_a_bound_batch_runs_only_on_its_files(folder):
         assert S.batch_process(NUMBERS, input_paths=[str(folder / "march.pdf")])["done"] == 1
     finally:
         S._BATCH_BOUND.reset(token)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
+def test_a_processed_folder_leading_elsewhere_doesnt_stop_a_batch_saved_in_another(
+        folder, tmp_path, monkeypatch):
+    import dataclasses
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (folder / "processed").symlink_to(elsewhere)
+    monkeypatch.setattr(S, "SETTINGS", dataclasses.replace(S.SETTINGS, root=folder))
+    res = S.batch_process(NUMBERS, folder=str(folder), output_dir=str(folder / "out"))
+    assert res["done"] == 2 and _rel((folder / "out").glob("*"), folder / "out") == [
+        "april.pdf", "march.pdf"]
+    with pytest.raises(S.ToolError, match="outside"):
+        S.batch_process(NUMBERS, folder=str(folder))
+    assert list(elsewhere.iterdir()) == []
