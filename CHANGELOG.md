@@ -7,6 +7,12 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Stop** and **Retry failed**, for workflows in the app. **Stop**, beside the progress
+  bar, ends the run after the step it's on: the PDFs already done are kept, nothing is
+  saved for the one it was on, and the rest are listed as not run. Under the results,
+  **Retry failed** (or **Run the other 5**, after a stop) runs only those PDFs, with the
+  form as it is now, so a password can be corrected first; each is saved where it would
+  have been, and the list shows every PDF as it then stands. New `Api.stop_workflow`.
 - "No matches" instead of "failed", when a workflow's redaction finds none of its words in
   a PDF: it isn't an error, no copy is saved, and *Stop at the first PDF that fails*
   doesn't stop for it. Whether or not there were matches, a PDF with pages that have no

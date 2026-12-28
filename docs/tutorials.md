@@ -156,7 +156,8 @@ Drop the PDFs, or choose their folder, then add the steps in order: pick a tool,
 workflow**: each PDF goes through every step, a bar shows how far it has got, and the
 copies are saved under the same names in a `processed` folder beside the originals. The
 list at the end says which were done (with **Open**) and why any failed; the rest still
-run. When a step redacts words, a PDF without them says **No matches** and gets no copy.
+run, and **Retry failed** tries just those again once you've put things right. **Stop**
+ends a long run after the step it's on and keeps what's done. When a step redacts words, a PDF without them says **No matches** and gets no copy.
 Look out for the warning about pages with no text: those are usually scans, and the words
 could still be on them.
 

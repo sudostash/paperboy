@@ -142,6 +142,7 @@ class Api:
         self._offered: str | None = None  # the commit update_check last offered
         self._reviews: dict[str, dict] = {}   # token → a search for personal data
         self._progress: dict | None = None    # how far the running workflow has got
+        self._stop = threading.Event()        # set to stop the running workflow
         self._saved = saved.Store(workflows or saved.default_dir())   # saved workflows
 
     # --- set up by the window -------------------------------------------------------
@@ -399,11 +400,17 @@ class Api:
         workflow_progress. args["workflow"] is the id of the saved workflow it is, if it
         is one: its results go in its own folder, and it runs only the PDFs it hasn't
         done, unless args["overwrite"]; those left out are listed in the result's files
-        as "skipped", with why (see done.py). One runs at a time."""
+        as "skipped", with why (see done.py). args["only"] lists the PDFs to run of those
+        chosen (as an earlier result's files name them), each saved where it would have
+        been: to try again those that failed. One runs at a time."""
         from ..paths import resolve
         args = dict(args)
         server = _server()
         chosen = own = before = None
+        only = args.pop("only", None)
+        if only is not None and (not isinstance(only, list)
+                                 or not all(isinstance(p, str) for p in only)):
+            return {"error": "Choose the PDFs to try again"}
         workflow = args.pop("workflow", None)
         if workflow is not None:
             try:
@@ -433,6 +440,7 @@ class Api:
             if self._progress is not None:
                 return {"error": "A workflow is already running: wait for it to finish"}
             self._progress = {"done": 0, "total": 0, "message": "Starting"}
+            self._stop.clear()
 
         def note(done: int, total: int, message: str) -> None:
             with self._lock:
@@ -440,10 +448,12 @@ class Api:
         reporting = server._PROGRESS.set(note)
         listing = server._LIST_ROOT.set(chosen)
         saving = server._BATCH_OWN_FOLDER.set(own)
-        leaving = server._BATCH_LEAVE_OUT.set(before.leave_out if before else None)
+        leaving = server._BATCH_LEAVE_OUT.set(_leave_out(only, before))
+        stopping = server._STOP.set(self._stop)
         try:
             reply = self._call("batch_process", args)
         finally:
+            server._STOP.reset(stopping)
             server._BATCH_LEAVE_OUT.reset(leaving)
             server._BATCH_OWN_FOLDER.reset(saving)
             server._LIST_ROOT.reset(listing)
@@ -457,6 +467,9 @@ class Api:
             before.finish(reply["result"]["files"])
             reply["result"]["files"] += before.left_out
             reply["result"]["skipped"] = len(before.left_out)
+        if only is not None and not reply.get("result", {"files": True})["files"]:
+            return {"error": "The PDFs to try again aren't among those chosen now: click Run "
+                             "workflow instead"}
         return reply
 
     def _fingerprinted(self, steps) -> list:
@@ -475,10 +488,22 @@ class Api:
 
     @_own_page
     def workflow_progress(self) -> dict | None:
-        """How far the running workflow has got: {"done", "total", "message"}, or None
-        when none is running."""
+        """How far the running workflow has got: {"done", "total", "message",
+        "stopping"}, or None when none is running."""
         with self._lock:
-            return dict(self._progress) if self._progress else None
+            return {**self._progress, "stopping": self._stop.is_set()} \
+                if self._progress else None
+
+    @_own_page
+    def stop_workflow(self) -> dict:
+        """Stop the running workflow at the end of the step it's on: what's done stays,
+        nothing is saved for the PDF it's on, and the rest aren't run. {"stopping": whether
+        one was running}."""
+        with self._lock:
+            if self._progress is None:
+                return {"stopping": False}
+            self._stop.set()
+            return {"stopping": True}
 
     # --- saved workflows ----------------------------------------------------------------
 
@@ -751,6 +776,16 @@ class Api:
         if not isinstance(path, str):
             raise PdfUserError("Choose a file")
         return require_input(path, self._settings)
+
+
+def _leave_out(only: list[str] | None, before: done.Run | None):
+    """What a workflow leaves out of the PDFs chosen: those not in *only*, if given, and
+    those a saved workflow has done *before*. None if it leaves none out."""
+    if only is None:
+        return before.leave_out if before else None
+    wanted = set(only)
+    return lambda src, out: (str(src) not in wanted
+                             or before is not None and before.leave_out(src, out))
 
 
 def placement(box: list[float], rotation: int) -> list[float]:

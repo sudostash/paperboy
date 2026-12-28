@@ -28,5 +28,9 @@ class NoMatches(PdfUserError):
         self.found_in = list(found_in)
 
 
+class Stopped(PdfUserError):
+    """The user stopped the work; nothing was saved for the file it was on."""
+
+
 class DependencyError(PdfUserError):
     """A required optional binary (LibreOffice, qpdf CLI, Tesseract, veraPDF) is not available."""

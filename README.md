@@ -182,9 +182,11 @@ list.
   then Make smaller). Reorder steps with the arrows; ✕ removes one. **Run workflow**
   puts each PDF through every step and saves only the last result, under the same name
   in a `processed` folder beside them (or the folder you choose); the originals aren't
-  changed. A bar shows how far it has got, and the results list each PDF: **Open** for
+  changed. A bar shows how far it has got, with **Stop** to end it after the step
+  it's on (what's done is kept), and the results list each PDF: **Open** for
   those done, and why for any that failed (the others still run, unless **Stop at the
-  first PDF that fails** is ticked). A PDF in which a redaction finds none of your words
+  first PDF that fails** is ticked). **Retry failed** runs just those again, say after
+  typing the right password. A PDF in which a redaction finds none of your words
   says **No matches**, and gets no copy; if some of its pages are scans, it says which,
   because words in a picture can't be found (add **Make text searchable (OCR)** before the
   redaction). Up to 100 PDFs and 20 steps at a time; Add a

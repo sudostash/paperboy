@@ -2016,6 +2016,79 @@ def test_a_workflow_says_how_far_it_has_got(app, tmp_path):
     assert app.locator("button.primary").is_disabled()
 
 
+def test_stop_asks_once_and_says_its_stopping(app, tmp_path):
+    show(app, "batch_process")
+    app.evaluate("""() => {
+        const api = window.pywebview.api;
+        window.__stops = 0;
+        api.run = () => new Promise((done) => { window.__finish = done; });
+        api.workflow_progress = () => Promise.resolve(
+            { done: 0, total: 3, message: '1 of 3: a.pdf', stopping: window.__stops > 1 });
+        api.stop_workflow = () => Promise.resolve({ stopping: ++window.__stops > 1 });
+    }""")
+    drop(app, *pdfs(tmp_path, "a.pdf"))
+    add_step(app, "optimize_pdf")
+    app.click("button.primary")
+    app.click("[data-stop]")                                    # it hadn't started
+    app.wait_for_selector("[data-stop]:not([disabled])")
+    app.click("[data-stop]")
+    app.wait_for_selector(".working span:has-text('Stopping after this step…')")
+    assert app.locator("[data-stop]").is_disabled()
+    app.wait_for_timeout(1000)                                  # and still says so
+    assert "Stopping" in app.inner_text(".working")
+    app.evaluate("""() => window.__finish({ result: { output_dir: '/out', done: 1, failed: 0,
+        no_matches: 0, not_run: 2, stopped: 'You stopped it', files: [
+        { input: '/a.pdf', output: '/out/a.pdf', status: 'done' },
+        { input: '/b.pdf', status: 'not_run' }, { input: '/c.pdf', status: 'not_run' }] } })""")
+    app.wait_for_selector(".status .callout")
+    said = app.inner_text(".status")
+    assert said.startswith("1 of 3 PDFs done, 2 not run")
+    assert "You stopped it, so the rest weren't run." in said
+    assert app.inner_text("[data-again]") == "Run the other 2"
+
+
+def test_retry_failed_runs_those_alone_and_shows_every_pdf(app, tmp_path):
+    folder = tmp_path / "in"
+    pdfs(folder, "a.pdf", "c.pdf")
+    (folder / "b.pdf").write_bytes(b"not a PDF")
+    show(app, "batch_process")
+    app.api.picks.append(str(folder))
+    field(app, "folder").locator("button").click()
+    add_step(app, "optimize_pdf")
+    assert run(app).startswith("2 of 3 PDFs done, 1 failed")
+    sent = sending(app)
+    assert app.inner_text("[data-again]") == "Retry 1 failed"
+    app.click("[data-again]")
+    app.wait_for_function("document.querySelector('.status h2') && "
+                          "!document.querySelector('button.primary').disabled")
+    assert sent[-1]["only"] == [str((folder / "b.pdf").resolve())]
+    assert app.inner_text(".status h2") == "2 of 3 PDFs done, 1 failed"           # still bad
+    pdfs(folder, "b.pdf")
+    app.click("[data-again]")
+    app.wait_for_selector(".status h2:has-text('3 of 3 PDFs done')", timeout=60_000)
+    assert [t.split("\t")[0] for t in app.locator(
+        ".workflow-files tbody tr").all_inner_texts()] == ["a.pdf", "b.pdf", "c.pdf"]
+    assert app.locator("[data-again]").count() == 0
+    app.click("button.primary")                       # the usual button still runs them all
+    app.wait_for_selector(".status .callout.bad")
+    assert "only" not in sent[-1]
+
+
+def test_a_retry_that_cannot_run_keeps_the_results_shown(app, tmp_path):
+    show(app, "batch_process")
+    drop(app, *pdfs(tmp_path / "in", "a.pdf"))
+    app.wait_for_selector("#screen .file .detail:has-text('page')")
+    add_step(app, "delete_pages").locator("[data-field=pages] input").fill("9")
+    assert run(app).startswith("0 of 1 PDF done, 1 failed")
+    app.click("#screen .file button[aria-label^='Remove']")
+    drop(app, *pdfs(tmp_path / "other", "z.pdf"))
+    app.wait_for_selector("#screen .file .detail:has-text('page')")
+    app.click("[data-again]")
+    app.wait_for_selector(".status .callout.bad")
+    assert "aren't among those chosen now" in app.inner_text(".status")
+    assert app.locator(".workflow-files tr").count() == 2                 # heading and a.pdf
+
+
 def test_a_finished_workflows_progress_says_it_is_finishing(app, tmp_path):
     show(app, "batch_process")
     drop(app, *pdfs(tmp_path, "a.pdf"))
