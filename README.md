@@ -184,7 +184,10 @@ list.
   in a `processed` folder beside them (or the folder you choose); the originals aren't
   changed. A bar shows how far it has got, and the results list each PDF: **Open** for
   those done, and why for any that failed (the others still run, unless **Stop at the
-  first PDF that fails** is ticked). Up to 100 PDFs and 20 steps at a time; Add a
+  first PDF that fails** is ticked). A PDF in which a redaction finds none of your words
+  says **No matches**, and gets no copy; if some of its pages are scans, it says which,
+  because words in a picture can't be found (add **Make text searchable (OCR)** before the
+  redaction). Up to 100 PDFs and 20 steps at a time; Add a
   password and Make it PDF/A must be the last step. What's drawn or read from one PDF
   (boxes to redact, a form's fields, personal data to review) can't be a step; a step
   can redact words and patterns, and removing a password uses the one under **More

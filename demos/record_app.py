@@ -299,6 +299,17 @@ def play(page, folder: Path, pause: float) -> None:
     film.point(".workflow-files")
     film.wait(3)
 
+    # A name redacted from every PDF of a folder: one has it, one doesn't (no matches,
+    # and no copy), and one is a scan, whose words can't be searched, so it says so.
+    film.click("#menu button[data-tool=batch_process]")
+    film.click("[data-field=folder] button:has-text('Choose…')")
+    film.choose(".step-add select", "redact_pdf")
+    film.click(".step-add button")
+    film.type(".step[data-step=redact_pdf] [data-field=texts] textarea", "Jordan Rivera")
+    film.run()
+    film.point("[data-still-there]")
+    film.wait(4)
+
 
 def record(out: Path = OUT, headed: bool = False, pause: float = 1.0,
            browser=None) -> Path:
@@ -321,6 +332,9 @@ def record(out: Path = OUT, headed: bool = False, pause: float = 1.0,
         reports = folder / "To send"
         reports.mkdir()
         demo_pdfs.build(["report.pdf", "invoice.pdf", "quote.pdf"], reports)
+        to_redact = folder / "To redact"
+        to_redact.mkdir()
+        demo_pdfs.build(["bank-statement.pdf", "report.pdf", "scanned-letter.pdf"], to_redact)
         api = Picker([
             [str(folder / n) for n in ("receipt-hotel.jpg", "receipt-taxi.jpg",
                                        "lease-photo.jpg")],
@@ -330,7 +344,7 @@ def record(out: Path = OUT, headed: bool = False, pause: float = 1.0,
             [str(folder / "case-file.pdf")],
             [str(folder / "bank-statement.pdf")],
             [str(folder / "case-file-restricted.pdf")],
-            str(reports),
+            str(reports), str(to_redact),
         ], workflows=folder.parent / "workflows")
         videos = out / "videos"
         raw = out / "app" / "raw"

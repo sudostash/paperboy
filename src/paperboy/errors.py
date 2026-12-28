@@ -16,5 +16,17 @@ class PdfUserError(PdfError):
     """
 
 
+class NoMatches(PdfUserError):
+    """A redaction found none of its texts or patterns on the pages it searched, so it
+    wrote nothing. *pages_without_text*: searched pages (1-based) with no text to search,
+    e.g. scans, whose words could be there all the same; *found_in*: where else in the
+    file they are (e.g. "document info")."""
+
+    def __init__(self, message: str, pages_without_text=(), found_in=()) -> None:
+        super().__init__(message)
+        self.pages_without_text = list(pages_without_text)
+        self.found_in = list(found_in)
+
+
 class DependencyError(PdfUserError):
     """A required optional binary (LibreOffice, qpdf CLI, Tesseract, veraPDF) is not available."""

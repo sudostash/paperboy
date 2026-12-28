@@ -1924,6 +1924,65 @@ def test_a_workflow_lists_each_pdf_that_failed(app, tmp_path):
     assert app.locator(".workflow-files tr[data-status=failed] .bad").count() == 1
 
 
+def redact_a_folder(page, folder, *texts):
+    show(page, "batch_process")
+    page.api.picks.append(str(folder))
+    field(page, "folder").locator("button").click()
+    for text in texts:
+        add_step(page, "redact_pdf").locator("[data-field=texts] textarea").fill(text)
+    return run(page)
+
+
+def scan(path: Path, *pages) -> Path:
+    """A PDF of these pages' text; None is a page with a drawing and no text."""
+    from reportlab.pdfgen import canvas
+    path.parent.mkdir(parents=True, exist_ok=True)
+    c = canvas.Canvas(str(path))
+    for text in pages:
+        if text:
+            c.drawString(72, 720, text)
+        else:
+            c.rect(72, 600, 200, 80, fill=1)
+        c.showPage()
+    c.save()
+    return path
+
+
+def row(page, status):
+    return page.locator(f".workflow-files tr[data-status={status}]")
+
+
+def test_a_pdf_without_the_words_says_no_matches_not_failed(app, tmp_path):
+    scan(tmp_path / "in" / "a.pdf", "Dear Priya")
+    scan(tmp_path / "in" / "b.pdf", "Dear Sam")
+    out = redact_a_folder(app, tmp_path / "in", "Priya")
+    assert out.startswith("1 of 2 PDFs done, 1 with no matches")
+    assert "failed" not in out.lower()
+    assert "no copy was saved" in row(app, "no_matches").inner_text()
+    assert app.locator(".status > div > .callout.good").count() == 1       # nothing to check
+    assert app.locator("[data-unsure], [data-still-there]").count() == 0
+
+
+def test_a_scanned_page_is_warned_about_whether_or_not_there_were_matches(app, tmp_path):
+    scan(tmp_path / "in" / "a.pdf", "Dear Priya", None)
+    scan(tmp_path / "in" / "b.pdf", *[None] * 12)
+    out = redact_a_folder(app, tmp_path / "in", "Priya")
+    assert "Check 2 PDFs before sharing" in out
+    assert app.locator(".status > div > .callout.warn").count() == 1
+    done = row(app, "done").locator("[data-still-there]").inner_text()
+    assert done.startswith("Page 2 has no text to search (a scan?), so the words could still")
+    assert "Make text searchable (OCR)" in done
+    none = row(app, "no_matches").locator("[data-still-there]").inner_text()
+    assert "9, 10 and 2 more have no text" in none
+
+
+def test_with_nothing_saved_no_folder_is_offered_and_the_step_is_named(app, tmp_path):
+    scan(tmp_path / "in" / "a.pdf", "Dear Priya")
+    out = redact_a_folder(app, tmp_path / "in", "Priya", "Zebedee")
+    assert out.startswith("0 of 1 PDF done, 1 with no matches") and "Saved in:" not in out
+    assert "No matches for step 2" in row(app, "no_matches").inner_text()
+
+
 def test_a_workflow_stopped_at_a_failure_says_so(app, tmp_path):
     bad = tmp_path / "bad.pdf"
     bad.write_bytes(b"%PDF-1.4 not really")

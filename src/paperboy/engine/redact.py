@@ -33,7 +33,7 @@ import pypdfium2.raw as pdfium_raw
 from PIL import ImageDraw
 
 from ..config import Settings
-from ..errors import PdfUserError
+from ..errors import NoMatches, PdfUserError
 from ..pagespec import parse_pages
 from ..results import RedactResult
 from .base import (
@@ -1211,8 +1211,15 @@ def redact_pdf(
             if not wanted:
                 hint = (f" Pages {', '.join(map(str, without[:20]))} have no text (scans?): "
                         "redact them with areas." if without else "")
-                raise PdfUserError(f"Nothing to redact: the texts and patterns weren't found."
-                                   f"{hint} Nothing was written")
+                try:   # they may still be in its title, bookmarks or comments
+                    places, _ = _scrub(pdf, texts, patterns, match_case, whole_word, deadline)
+                except PdfUserError:
+                    places = []
+                    hint += " Whether they are anywhere else in the file couldn't be checked."
+                if places:
+                    hint += f" They are elsewhere in the file, though: {', '.join(places)}."
+                raise NoMatches(f"Nothing to redact: the texts and patterns weren't found."
+                                f"{hint} Nothing was written", without[:MAX_LISTED], places)
 
             budget = Budget(deadline)
             report: dict[int, dict] = {}

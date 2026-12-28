@@ -106,6 +106,55 @@ def test_a_failing_step_saves_nothing_for_that_file(folder):
     assert not (folder / "processed" / "march.pdf").exists()
 
 
+def _letter(path, *pages, title="Letter"):
+    """A PDF with a page of text for each of *pages* (None: a picture of text, as a scan
+    has: nothing to search)."""
+    from reportlab.pdfgen import canvas
+    c = canvas.Canvas(str(path))
+    c.setTitle(title)
+    for text in pages:
+        if text is None:
+            c.rect(72, 700, 200, 20, fill=1)
+        else:
+            c.drawString(72, 720, text)
+        c.showPage()
+    c.save()
+
+
+def _redact(*texts):
+    return [{"tool": "redact_pdf", "args": {"texts": list(texts)}}]
+
+
+def test_a_redaction_that_finds_nothing_is_no_matches_not_a_failure(tmp_path):
+    d = tmp_path / "letters"
+    d.mkdir()
+    _letter(d / "a.pdf", "Dear Priya")
+    _letter(d / "b.pdf", "Dear Sam")
+    _letter(d / "c.pdf", "Dear Sam", None)
+    _letter(d / "d.pdf", "Dear Sam", title="For Priya")
+    _letter(d / "e.pdf", "Dear Priya", None)
+    _junk(d / "f.pdf")
+    res = S.batch_process(_redact("Priya"), folder=str(d), stop_on_error=True)
+    assert (res["done"], res["no_matches"], res["failed"], res["not_run"]) == (2, 3, 1, 0)
+    a, b, c, title, e, bad = res["files"]
+    assert (a["status"], a["pages_without_text"], a["found_in"]) == ("done", [], [])
+    assert (b["status"], b["output"], b["pages_without_text"]) == ("no_matches", None, [])
+    assert b["error"].startswith("Step 1 (redact_pdf): Nothing to redact")
+    assert (c["status"], c["pages_without_text"]) == ("no_matches", [2])      # may be there
+    assert (title["status"], title["found_in"]) == ("no_matches", ["document info"])
+    assert (e["status"], e["pages_without_text"]) == ("done", [2])     # nor when it's done
+    assert bad["status"] == "failed" and bad["pages_without_text"] == []
+    assert _rel((d / "processed").rglob("*.pdf"), d / "processed") == ["a.pdf", "e.pdf"]
+
+
+def test_no_matches_later_in_the_steps_saves_nothing(tmp_path):
+    _letter(tmp_path / "a.pdf", "Dear Priya")
+    res = S.batch_process(_redact("Priya") + _redact("Zebedee"), folder=str(tmp_path))
+    [a] = res["files"]
+    assert a["status"] == "no_matches" and a["error"].startswith("Step 2 (redact_pdf)")
+    assert not (tmp_path / "processed").exists()
+
+
 def test_stop_on_error_leaves_the_rest_not_run(folder):
     _junk(folder / "aaa.pdf")   # first in name order
     res = S.batch_process(NUMBERS, folder=str(folder), stop_on_error=True)

@@ -815,16 +815,22 @@ class PipelineResult(Protected):
 class BatchFileResult(Protected):
     input: str
     output: str | None                     # where the result was saved; null unless done
-    # done: saved. failed: this file's steps failed, nothing saved for it. not_run: the
-    # batch stopped first (see stopped).
-    status: Literal["done", "failed", "not_run"]
-    error: str | None                      # why it failed
+    # done: saved. no_matches: a redact_pdf step found none of its texts or patterns, so
+    # nothing was saved for it. failed: this file's steps failed, nothing saved for it.
+    # not_run: the batch stopped first (see stopped).
+    status: Literal["done", "no_matches", "failed", "not_run"]
+    error: str | None                      # why it failed, or what found no matches
     steps: list[PipelineStepResult]        # empty unless done
+    # Pages a redact_pdf step couldn't search (no text, e.g. scans; first 1,000, numbered
+    # as that step had them): what it looked for could still be on them, done or not.
+    pages_without_text: list[int]
+    found_in: list[str]                    # no_matches: where else in the file it is
 
 
 class BatchResult(TypedDict):
     output_dir: str
     done: int
+    no_matches: int
     failed: int
     not_run: int
     stopped: str | None                    # why the batch stopped before the last file

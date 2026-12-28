@@ -11,7 +11,7 @@ from PIL import Image
 
 from paperboy import engine as E
 from paperboy.engine import redact as R
-from paperboy.errors import PdfUserError
+from paperboy.errors import NoMatches, PdfUserError
 
 Name = pikepdf.Name
 
@@ -216,6 +216,29 @@ def test_nothing_found(tmp_path, settings):
         E.redact_pdf(scan, tmp_path / "out.pdf", settings, texts=["absent"])
     with pytest.raises(PdfUserError, match=r"weren't found. Nothing was written"):
         E.redact_pdf(scan, tmp_path / "out.pdf", settings, texts=["absent"], pages="1")
+    with pytest.raises(NoMatches) as raised:
+        E.redact_pdf(scan, tmp_path / "out.pdf", settings, texts=["absent"])
+    assert raised.value.pages_without_text == [2] and raised.value.found_in == []
+    assert not (tmp_path / "out.pdf").exists()
+
+
+def test_words_only_outside_the_pages_are_said_to_be_there(tmp_path, settings):
+    src = build(tmp_path / "in.pdf", LINE)
+    with pikepdf.open(src, allow_overwriting_input=True) as pdf:
+        pdf.docinfo["/Title"] = "Offer for Zebedee"
+        pdf.save(src)
+    with pytest.raises(NoMatches, match="elsewhere in the file, though: document info") as raised:
+        E.redact_pdf(src, tmp_path / "out.pdf", settings, texts=["Zebedee"])
+    assert raised.value.found_in == ["document info"] and not (tmp_path / "out.pdf").exists()
+
+
+def test_when_the_rest_of_the_file_cannot_be_checked_it_says_so(tmp_path, settings, monkeypatch):
+    def fail(*args):
+        raise PdfUserError("too much text")
+    monkeypatch.setattr(R, "_scrub", fail)
+    with pytest.raises(NoMatches, match="anywhere else in the file couldn't be checked"):
+        E.redact_pdf(build(tmp_path / "in.pdf", LINE), tmp_path / "out.pdf", settings,
+                     texts=["Zebedee"])
 
 
 @pytest.mark.parametrize(("kwargs", "message"), [
