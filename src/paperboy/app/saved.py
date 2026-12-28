@@ -11,6 +11,11 @@ include its subfolders, where results go, whether to stop at the first failure, 
 to replace the results of an earlier run). It
 never keeps a password, and the Api strips the ones a step sets before saving.
 
+Each also has a results folder of its own (a name, inside the "processed" folder beside
+its PDFs), so that no two workflows write to the same files. It comes from the name the
+workflow is first saved under, made safe as a folder's name, and stays when the workflow
+is renamed: earlier results are still its own, and never another's.
+
 Saves are one at a time within one app (a lock); two apps open on one folder at once
 could each save a workflow of the same name, shown twice, never a half-written file.
 """
@@ -23,6 +28,7 @@ import stat
 import sys
 import tempfile
 import threading
+import unicodedata
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -36,10 +42,14 @@ MAX_NAME = 80              # characters in a name
 MAX_STEPS = 20             # as batch_process
 MAX_BYTES = 256 * 1024     # one file's size
 MAX_TEXT = 4096            # characters in a folder's path
+MAX_FOLDER_BYTES = 200     # a results folder's name (systems allow 255)
 MAX_SCANNED = 5000         # directory entries looked at when listing
 ENV = "PAPERBOY_WORKFLOWS_DIR"   # puts them somewhere else (and keeps tests out of $HOME)
 _ID = re.compile(r"[0-9a-f]{32}")
 _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+# What some system doesn't allow in a folder's name, and names Windows keeps for itself.
+_NOT_IN_FOLDER = re.compile(r'[\\/:*?"<>|]')
+_RESERVED = re.compile(r"(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?", re.IGNORECASE)
 _SAVED = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
 # The options a workflow keeps, and the type of each.
 OPTIONS = {"folder": str, "recursive": bool, "output_dir": str, "stop_on_error": bool,
@@ -77,6 +87,46 @@ def clean_name(name) -> str:
     if not name.isprintable():
         raise PdfUserError("A name can't hold control characters")
     return name
+
+
+def folder_name(name: str, limit: int = MAX_FOLDER_BYTES) -> str:
+    """A workflow's name as the name of its results folder: one folder, on any system
+    (never a path, a hidden folder or a name Windows keeps for itself)."""
+    text = _NOT_IN_FOLDER.sub("-", unicodedata.normalize("NFC", name))
+    text = text.encode("utf-8")[:limit].decode("utf-8", "ignore")
+    text = text.lstrip(". ").rstrip(". ")
+    if _RESERVED.fullmatch(text):
+        text = f"_{text}"
+    return text or "workflow"
+
+
+def _same_folder(name: str) -> str:
+    """A folder's name as systems that ignore case (macOS, Windows) compare it."""
+    return unicodedata.normalize("NFC", unicodedata.normalize("NFC", name).casefold())
+
+
+def _own_folder(name: str, workflow_id: str, taken: set[str]) -> str:
+    """A results folder for the workflow that none of *taken* (as _same_folder has them)
+    is using: its name, with some of its id if another has that."""
+    folder = folder_name(name)
+    for tail in (workflow_id[:8], workflow_id):
+        if _same_folder(folder) not in taken:
+            break
+        folder = f"{folder_name(name, MAX_FOLDER_BYTES - 40)} ({tail})"
+    return folder
+
+
+def _give_folders(records: list[dict]) -> None:
+    """Give each record its own results folder: the one its file names, unless it names
+    none (an earlier version saved it) or another record's."""
+    taken: set[str] = set()
+    for named in (True, False):       # those that have one keep it, whatever the others do
+        for r in sorted(records, key=lambda r: r["id"]):
+            if bool(r["results"]) is not named:
+                continue
+            if not named or _same_folder(r["results"]) in taken:
+                r["results"] = _own_folder(r["name"], r["id"], taken)
+            taken.add(_same_folder(r["results"]))
 
 
 def _steps(steps) -> list[dict]:
@@ -130,8 +180,13 @@ def check(record) -> dict:
     saved = record.get("saved")
     if not isinstance(saved, str) or not _SAVED.fullmatch(saved):
         raise PdfUserError("Its date isn't right")
+    results = record.get("results")            # None: saved before workflows had one
+    if results is not None and (not isinstance(results, str) or not results.isprintable()
+                                or folder_name(results) != results):
+        raise PdfUserError("Its results folder isn't right")
     return {"id": record["id"], "name": clean_name(record.get("name")), "saved": saved,
-            "steps": _steps(record.get("steps")), "options": _options(record.get("options"))}
+            "steps": _steps(record.get("steps")), "options": _options(record.get("options")),
+            "results": results}
 
 
 class Store:
@@ -202,12 +257,22 @@ class Store:
                 records.append(self._read(self.directory / name))
             except PdfUserError:
                 skipped += 1
+        _give_folders(records)
         records.sort(key=lambda r: (r["name"].casefold(), r["id"]))
         return records, skipped
 
+    def get(self, workflow_id) -> dict:
+        """One saved workflow, by its id."""
+        self._path(workflow_id)       # an id, or refused
+        for record in self.list()[0]:
+            if record["id"] == workflow_id:
+                return record
+        raise PdfUserError("That workflow isn't saved any more")
+
     def save(self, name, steps, options=None, replace: str | None = None) -> dict:
         """Keep a workflow: a new one, or (with *replace*, the id of one) a new version
-        of that one, whose name may change. Two workflows can't share a name."""
+        of that one, whose name may change (its results folder doesn't). Two workflows
+        can't share a name, or a results folder."""
         name = clean_name(name)
         steps, options = _steps(steps), _options(options)
         with self._lock:
@@ -226,11 +291,15 @@ class Store:
             if replace is None and held >= MAX_SAVED:
                 raise PdfUserError(f"{MAX_SAVED} workflows are kept (counting any that can't "
                                    "be read); delete one first")
-            record = {"format": FORMAT, "version": VERSION,
-                      "id": replace or uuid.uuid4().hex,
+            workflow_id = replace or uuid.uuid4().hex
+            results = next((r["results"] for r in kept if r["id"] == replace), None)
+            if results is None:
+                results = _own_folder(name, workflow_id,
+                                      {_same_folder(r["results"]) for r in kept})
+            record = {"format": FORMAT, "version": VERSION, "id": workflow_id,
                       "name": name,
                       "saved": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                      "steps": steps, "options": options}
+                      "steps": steps, "options": options, "results": results}
             try:
                 data = json.dumps(record, indent=2, ensure_ascii=False,
                                   allow_nan=False).encode("utf-8")
@@ -275,4 +344,4 @@ class Store:
 
 
 __all__ = ["ENV", "FORMAT", "MAX_BYTES", "MAX_NAME", "MAX_SAVED", "MAX_STEPS", "OPTIONS",
-           "VERSION", "Store", "check", "clean_name", "default_dir"]
+           "VERSION", "Store", "check", "clean_name", "default_dir", "folder_name"]

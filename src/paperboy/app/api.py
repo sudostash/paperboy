@@ -396,11 +396,19 @@ class Api:
     def _workflow(self, args: dict) -> dict:
         """Run a workflow on the PDFs chosen, or on every PDF in the folder chosen (and
         its subfolders, if args["recursive"]), noting how far it has got for
-        workflow_progress. One runs at a time."""
+        workflow_progress. args["workflow"] is the id of the saved workflow it is, if it
+        is one: its results go in its own folder. One runs at a time."""
         from ..paths import resolve
         args = dict(args)
         server = _server()
-        chosen = None
+        chosen = own = None
+        workflow = args.pop("workflow", None)
+        if workflow is not None:
+            try:
+                own = self._saved.get(workflow)["results"]
+            except PdfUserError:
+                return {"error": "This workflow isn't saved any more: save it again as a new "
+                                 "one, or build it again"}
         if args.get("folder") is not None:
             if args.get("input_paths"):
                 return {"error": "Choose PDFs or a folder, not both"}
@@ -426,9 +434,11 @@ class Api:
                 self._progress = {"done": done, "total": total, "message": message}
         reporting = server._PROGRESS.set(note)
         listing = server._LIST_ROOT.set(chosen)
+        saving = server._BATCH_OWN_FOLDER.set(own)
         try:
             reply = self._call("batch_process", args)
         finally:
+            server._BATCH_OWN_FOLDER.reset(saving)
             server._LIST_ROOT.reset(listing)
             server._PROGRESS.reset(reporting)
             with self._lock:
@@ -521,9 +531,10 @@ class Api:
     def _described(self, record: dict, known: dict) -> dict:
         """A saved workflow for the page: what's kept (less any password a file held), and
         what to know about it: *problem* (why it can't run here, or None), *retype* (the
-        steps whose password must be typed again), and *quick* (it can run without being
-        opened: it has a folder, needs nothing typed, and doesn't replace files in a folder
-        of its own choosing, which the list wouldn't have asked about)."""
+        steps whose password must be typed again), *results* (its own folder, inside
+        "processed", used when it names no folder to save into), and *quick* (it can run
+        without being opened: it has a folder, needs nothing typed, and doesn't replace
+        files in a folder of its own choosing, which the list wouldn't have asked about)."""
         server = _server()
         steps, problem, retype, picture = [], None, [], False
         for n, step in enumerate(record["steps"], 1):
@@ -554,7 +565,7 @@ class Api:
         problem = problem or self._out_of_order(steps, known)
         return {"id": record["id"], "name": record["name"], "saved": record["saved"],
                 "steps": steps, "options": record["options"], "problem": problem,
-                "retype": retype,
+                "retype": retype, "results": record["results"],
                 "quick": (bool(record["options"].get("folder")) and not problem and not retype
                           and not picture
                           and not (record["options"].get("overwrite")

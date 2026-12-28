@@ -7,6 +7,15 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- A results folder for each saved workflow, in the app: its results go in a folder of its
+  own inside `processed` (`processed/Month end`), so two workflows on the same PDFs can't
+  replace each other's results, say a password-protected copy with an unprotected one.
+  The folder is named for the workflow when it's first saved (made safe as a folder's
+  name, and never one another saved workflow has) and stays when the workflow is renamed.
+  No workflow runs on what another left in `processed`. My workflows says where each one
+  saves. A folder you choose under *Save into folder* is still used as it is, and steps
+  run without saving them still use `processed` itself. Workflows saved before this get
+  a folder too: their next run saves there, and earlier results stay where they are.
 - Saved workflows, in the app: name a workflow under its steps and **Save workflow**,
   and it's kept on this computer to run again. **My workflows**, under Workflows in the
   menu, lists them with their steps and folder: **Run now** runs one on its folder in a

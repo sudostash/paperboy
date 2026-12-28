@@ -392,6 +392,10 @@ _BATCH_BOUND: ContextVar[str | None] = ContextVar("paperboy_batch_bound", defaul
 # A folder a batch may list instead of PAPERBOY_ROOT: set by the app for the folder its
 # user chose in the system's dialog (an AI's calls never set it).
 _LIST_ROOT: ContextVar[Path | None] = ContextVar("paperboy_list_root", default=None)
+# The name of a folder inside "processed" for a batch's results when no output_dir is
+# given: the app gives each saved workflow its own.
+_BATCH_OWN_FOLDER: ContextVar[str | None] = ContextVar("paperboy_batch_own_folder",
+                                                       default=None)
 
 
 def _report(ctx, done: int, total: int, message: str) -> None:
@@ -2397,12 +2401,17 @@ def _batch_jobs(folder, input_paths, recursive: bool, output_dir, replace: bool
     PDFs came from. No output may be an input, or the same as another, or (unless
     overwriting) exist already."""
     base, files = _batch_files(folder, input_paths, recursive)
-    dest = resolve(output_dir or str(base / BATCH_FOLDER), SETTINGS)
+    shared = resolve(str(base / BATCH_FOLDER), SETTINGS)
+    dest = resolve(output_dir or str(base / BATCH_FOLDER / (_BATCH_OWN_FOLDER.get() or "")),
+                   SETTINGS)
     if dest.exists() and not dest.is_dir():
         raise PdfUserError(f"{dest} exists and is not a folder; choose another output_dir")
     if folder is not None:
-        if _inside(dest, base):  # earlier results in the output folder aren't run again
-            files = [f for f in files if not _inside(f, dest)]
+        # Earlier results aren't run again: those in the output folder and, when that is
+        # inside "processed", everyone else's there.
+        results = shared if _inside(dest, shared) else dest
+        if _inside(results, base):
+            files = [f for f in files if not _inside(f, results)]
         if not files:
             raise PdfUserError(f"No PDFs to process in {base}"
                                + ("" if recursive else " (recursive=true includes its "

@@ -192,7 +192,10 @@ list.
   `PAPERBOY_ROOT`.
 - **Save a workflow to run again:** under the steps, give it a name and click **Save
   workflow**. **My workflows** (under Workflows) lists what you've saved, each with its
-  steps and folder, and the folder it saves into if that isn't the usual one. **Run now**
+  steps and folder, and where it saves: a folder of its own inside `processed`
+  (`processed/Month end`), so two workflows on the same PDFs never replace each other's
+  results, unless you choose a **Save into folder** (then keep one to a workflow: that
+  folder is used as it is). The folder keeps its name if you rename the workflow. **Run now**
   runs one on its folder in a click (not one that would replace files in a folder of its
   own choosing: open that one to run it); **Open** puts it back
   in the builder to change (**Save changes** keeps the changes, **Save as new** keeps
