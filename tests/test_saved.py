@@ -488,6 +488,13 @@ def test_a_results_folders_name_fits_whatever_the_workflows_name(tmp_path):
     (tmp_path / folder).mkdir()
 
 
+def test_a_long_name_windows_keeps_for_itself_can_be_saved(store):
+    name = "con." + "\U0001f600" * 60                     # 244 bytes, before its "_"
+    kept = store.save(name, STEPS)
+    assert len(kept["results"].encode()) <= S.MAX_FOLDER_BYTES
+    assert [w["name"] for w in store.list()[0]] == [name] and store.list()[1] == 0
+
+
 def test_a_workflow_has_a_results_folder_named_for_it(store):
     assert store.save("Month end", STEPS)["results"] == "Month end"
     assert store.list()[0][0]["results"] == "Month end"

@@ -93,10 +93,10 @@ def folder_name(name: str, limit: int = MAX_FOLDER_BYTES) -> str:
     """A workflow's name as the name of its results folder: one folder, on any system
     (never a path, a hidden folder or a name Windows keeps for itself)."""
     text = _NOT_IN_FOLDER.sub("-", unicodedata.normalize("NFC", name))
-    text = text.encode("utf-8")[:limit].decode("utf-8", "ignore")
-    text = text.lstrip(". ").rstrip(". ")
+    text = text.strip(". ")
     if _RESERVED.fullmatch(text):
         text = f"_{text}"
+    text = text.encode("utf-8")[:limit].decode("utf-8", "ignore").rstrip(". ")
     return text or "workflow"
 
 
