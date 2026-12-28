@@ -2095,6 +2095,25 @@ def test_retry_failed_runs_those_alone_and_shows_every_pdf(app, tmp_path):
     assert "only" not in sent[-1]
 
 
+def test_a_retry_after_the_form_changed_says_what_differs(app, tmp_path):
+    folder = tmp_path / "in"
+    pdfs(folder, "a.pdf")
+    (folder / "b.pdf").write_bytes(b"not a PDF")
+    show(app, "batch_process")
+    app.api.picks.append(str(folder))
+    field(app, "folder").locator("button").click()
+    add_step(app, "optimize_pdf")
+    assert run(app).startswith("1 of 2 PDFs done, 1 failed")
+    pdfs(folder, "b.pdf")
+    save_as(app, "Small")                                   # which has a folder of its own
+    add_step(app, "add_page_numbers")
+    app.click("[data-again]")
+    app.wait_for_selector(".status h2:has-text('2 of 2 PDFs done')", timeout=60_000)
+    assert app.locator(".status .saved code").all_inner_texts() == [
+        str(folder.resolve() / "processed"), str(folder.resolve() / "processed" / "Small")]
+    assert app.locator("[data-mixed]").count() == 1
+
+
 def test_a_retry_that_cannot_run_keeps_the_results_shown(app, tmp_path):
     show(app, "batch_process")
     drop(app, *pdfs(tmp_path / "in", "a.pdf"))
