@@ -34,6 +34,10 @@ class Folder:
     def __init__(self, **files):
         self.files, self.runs, self.looks = {k: [v] for k, v in files.items()}, [], 0
         self.problem = self.reply = None
+        self.quiet, self.partial = 0.03, set()
+
+    def whole(self, path):
+        return path not in self.partial
 
     def look(self, workflow_id):
         self.looks += 1
@@ -59,7 +63,7 @@ def watching():
     made = []
 
     def make(folder):
-        w = W.Watcher(folder.look, folder.run, every=0.01)
+        w = W.Watcher(folder.look, folder.run, folder.whole, every=0.01, quiet=folder.quiet)
         made.append(w)
         return w
     yield make
@@ -133,14 +137,51 @@ def test_a_run_that_couldnt_start_or_finish_is_made_up_for(watching):
     assert [r["status"] for r in state["files"]] == ["done", "done"] and not state["error"]
 
 
-def test_a_run_refused_as_a_whole_is_said_and_not_repeated(watching):
-    f = Folder(a=1)
-    f.reply = lambda paths: {"error": "Two results would be saved as one"}
+def test_one_pdf_that_cant_be_run_doesnt_hold_up_the_rest(watching, monkeypatch):
+    monkeypatch.setattr(W, "RETRY_S", (0.1, 0.4))
+    f = Folder(a=1, bad=1, c=1)
+    ok = f.run
+    f.run = lambda i, paths: f.runs.append(paths) or {"error": "Its name is too long"} \
+        if "bad" in paths else ok(i, paths)
     w = watching(f)
     w.start("x")
-    until(lambda: w.state()["x"]["error"] == "Two results would be saved as one")
+    until(lambda: len(f.runs) >= 4)
+    assert f.runs[:4] == [["a", "bad", "c"], ["a"], ["bad"], ["c"]]
+    state = w.state()["x"]
+    assert [r["input"] for r in state["files"]] == ["a", "c"]
+    assert state["error"] == "Its name is too long"          # still said
+    until(lambda: f.runs[4:] == [["bad"], ["bad"]])          # and tried again, less often
+    del f.files["bad"]
+    until(lambda: w.state()["x"]["error"] is None)
+
+
+def test_a_file_must_be_left_alone_for_a_while_whatever_wakes_the_watch(watching):
+    f = Folder(a=1)
+    f.quiet = 0.3
+    w = watching(f)
+    started = time.monotonic()
+    w.start("x")
+    while time.monotonic() < started + 0.2:
+        w.start("x")
+        w.stop("another")
+        time.sleep(0.01)
+    assert f.runs == []
+    until(lambda: f.runs == [["a"]])
+    assert time.monotonic() - started >= 0.3
+
+
+def test_an_unfinished_file_waits_and_is_said(watching):
+    f = Folder(a=1, b=1)
+    f.partial = {"b"}
+    w = watching(f)
+    w.start("x")
+    until(lambda: w.state()["x"]["unfinished"] == ["b"])
     f.looked()
-    assert len(f.runs) == 1
+    assert f.runs == [["a"]]
+    f.partial = set()
+    f.files["b"] = [2]
+    until(lambda: f.runs == [["a"], ["b"]])
+    until(lambda: w.state()["x"]["unfinished"] == [])
 
 
 def test_a_folder_that_goes_away_for_a_while_is_said_and_watched_again(watching):
@@ -172,7 +213,7 @@ def test_a_workflow_that_cant_be_watched_any_more_ends_with_the_reason(watching)
     assert w.state()["x"]["watching"] and w.state()["x"]["error"] is None
 
 
-def test_turned_off_it_runs_nothing_more_and_says_if_it_was_running(watching):
+def test_turned_off_it_runs_nothing_more(watching):
     f = Folder(a=1)
     going, finish = threading.Event(), threading.Event()
 
@@ -184,11 +225,12 @@ def test_turned_off_it_runs_nothing_more_and_says_if_it_was_running(watching):
     w = watching(f)
     w.start("x")
     assert going.wait(20) and w.state()["x"]["running"]
-    assert w.stop("x") is True
+    w.stop("x")
+    assert not w.on("x")
     finish.set()
     until(lambda: w._thread is None)
     f.files["b"] = [1]
-    assert w.state() == {} and w.stop("x") is False and len(f.runs) == 1
+    assert w.state() == {} and len(f.runs) == 1
 
 
 def test_whats_run_and_shown_at_once_is_limited(watching, monkeypatch):
@@ -209,6 +251,7 @@ def test_whats_run_and_shown_at_once_is_limited(watching, monkeypatch):
 def api(settings, monkeypatch, tmp_path):
     monkeypatch.setattr(server, "SETTINGS", settings)
     monkeypatch.setattr(W, "EVERY_S", 0.02)
+    monkeypatch.setattr(W, "QUIET_S", 0.05)
     api = A.Api(settings, workflows=tmp_path / "kept")
     yield api
     for i in list(api.watching()):
@@ -239,7 +282,7 @@ def test_a_pdf_added_to_the_folder_is_run_into_the_workflows_own_folder(api, fol
     until(lambda: files(api, wf) == {"jan.pdf": "done"})
     made = folder / "processed" / "Numbered" / "jan.pdf"
     assert made.exists() and made.resolve() in api._made         # and may be opened
-    (folder / "bad.pdf").write_bytes(b"not a PDF")
+    (folder / "bad.pdf").write_bytes(b"not a PDF %%EOF")
     until(lambda: files(api, wf) == {"jan.pdf": "done", "bad.pdf": "failed"})
     before = made.stat().st_mtime_ns
     time.sleep(0.3)                                      # its results aren't new PDFs
@@ -305,21 +348,97 @@ def test_deleting_a_watched_workflow_ends_the_watch(api, folder):
     assert api.watching() == {}
 
 
-def test_turning_it_off_stops_what_its_running(api, folder, monkeypatch):
-    wf = kept(api, folder)
-    going, finish = threading.Event(), threading.Event()
+def held_up(api, monkeypatch):
+    """Have the next workflow wait, once it has started, until the event returned is set."""
+    going, finish, real = threading.Event(), threading.Event(), api._call
 
-    def slow(args):
+    def slow(tool, args):
         going.set()
         finish.wait(20)
-        return {"error": "stopped"}
-    monkeypatch.setattr(api, "_workflow", slow)
+        return real(tool, args)
+    monkeypatch.setattr(api, "_call", slow)
+    return going, finish
+
+
+@pytest.mark.parametrize("how", ["off", "deleted"])
+def test_turning_it_off_stops_what_its_running(api, folder, monkeypatch, how):
+    wf = kept(api, folder)
+    going, finish = held_up(api, monkeypatch)
     _make_pdf(folder / "jan.pdf", 1)
     api.watch_workflow(wf, True)
     assert going.wait(20) and not api._stop.is_set()
-    api.watch_workflow(wf, False)
+    api.watch_workflow(wf, False) if how == "off" else api.delete_workflow(wf)
     assert api._stop.is_set()
     finish.set()
+    until(lambda: api._progress is None)
+    assert not list(folder.glob("processed/**/*.pdf"))
+
+
+def test_turning_it_off_leaves_the_users_own_run_going(api, folder, monkeypatch, tmp_path):
+    wf = kept(api, folder)
+    api.watch_workflow(wf, True)
+    going, finish = held_up(api, monkeypatch)
+    own = tmp_path / "own"
+    own.mkdir()
+    _make_pdf(own / "a.pdf", 1)
+    replies = []
+    mine = threading.Thread(target=lambda: replies.append(api.run(
+        "batch_process", {"folder": str(own), "steps": STEPS})))
+    mine.start()
+    assert going.wait(20)
+    _make_pdf(folder / "jan.pdf", 1)
+    time.sleep(0.2)                              # the watch wants to run, and can't
+    api.watch_workflow(wf, False)
+    assert not api._stop.is_set()
+    finish.set()
+    mine.join(20)
+    assert replies[0]["result"]["done"] == 1
+
+
+def test_a_run_that_was_about_to_start_doesnt_once_its_off(api, folder):
+    wf = kept(api, folder)
+    _make_pdf(folder / "jan.pdf", 1)
+    assert api._run_watched(wf, [str(folder / "jan.pdf")])["busy"]       # it isn't on
+    assert not (folder / "processed").exists()
+
+
+def test_half_a_pdf_isnt_run(api, folder):
+    wf = kept(api, folder)
+    _make_pdf(folder / "whole.pdf", 3)
+    data = (folder / "whole.pdf").read_bytes()
+    (folder / "whole.pdf").write_bytes(data[:-60])
+    api.watch_workflow(wf, True)
+    until(lambda: [Path(p).name for p in api.watching()[wf]["unfinished"]] == ["whole.pdf"])
+    assert files(api, wf) == {} and not (folder / "processed").exists()
+    (folder / "whole.pdf").write_bytes(data)
+    until(lambda: files(api, wf) == {"whole.pdf": "done"})
+
+
+def test_two_that_would_feed_each_other_arent_both_watched(api, folder):
+    a = api.save_workflow("A", STEPS, {"folder": str(folder), "recursive": True,
+                                       "output_dir": str(folder / "out")})["saved"]["id"]
+    b = api.save_workflow("B", STEPS, {"folder": str(folder), "recursive": True})["saved"]["id"]
+    assert "watching" in api.watch_workflow(a, True)
+    assert "without end" in api.watch_workflow(b, True)["error"]
+    assert list(api.watching()) == [a]
+    api.watch_workflow(a, False)
+    assert "watching" in api.watch_workflow(b, True)
+
+
+def test_one_may_run_on_anothers_results(api, folder, tmp_path):
+    second = tmp_path / "second"
+    second.mkdir()
+    a = api.save_workflow("A", STEPS, {"folder": str(folder), "output_dir": str(second)})
+    b = api.save_workflow("B", STEPS, {"folder": str(second)})
+    a, b = a["saved"]["id"], b["saved"]["id"]
+    assert "watching" in api.watch_workflow(a, True) and "watching" in api.watch_workflow(b, True)
+    _make_pdf(folder / "jan.pdf", 1)
+    until(lambda: files(api, b) == {"jan.pdf": "done"})
+    assert (second / "processed" / "B" / "jan.pdf").exists()
+    # and round a third, back to the first, isn't allowed
+    c = api.save_workflow("C", STEPS, {"folder": str(second / "processed" / "B"),
+                                       "output_dir": str(folder)})["saved"]["id"]
+    assert "without end" in api.watch_workflow(c, True)["error"]
 
 
 def test_it_waits_for_a_workflow_the_user_is_running(api, folder):

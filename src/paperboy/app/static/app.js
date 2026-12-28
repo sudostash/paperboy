@@ -1897,6 +1897,7 @@
       status.replaceChildren(...[
         said ? h("div", { class: "watching", text: said }) : null,
         w && w.error ? h("div", { class: "bad", text: w.error }) : null,
+        w && w.unfinished.length ? h("div", { class: "muted", "data-unfinished": "", text: `Waiting for ${w.unfinished.map(basename).join(", ")}: ${w.unfinished.length === 1 ? "it looks" : "they look"} unfinished, as a file still being copied does. If not, Run now runs ${w.unfinished.length === 1 ? "it" : "them"}.` }) : null,
         files.length ? h("details", { open: Boolean(open) }, h("summary", { text: "What it did" }),
           workflowResult({ output_dir: w.output_dir, files, watched: true, done: count("done"),
                            no_matches: count("no_matches"), failed: count("failed"), not_run: 0 })) : null,

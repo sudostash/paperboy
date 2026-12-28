@@ -2409,6 +2409,7 @@ def test_a_workflow_redacts_the_kinds_of_personal_data_ticked(app, tmp_path):
 
 def test_a_watched_folder_runs_pdfs_as_they_are_added(app, tmp_path, monkeypatch):
     monkeypatch.setattr(app.api._watcher, "_every", 0.05)
+    monkeypatch.setattr(app.api._watcher, "_quiet", 0.1)
     folder = tmp_path / "in"
     folder.mkdir()
     app.api.save_workflow("Small", [{"tool": "optimize_pdf"}], {"folder": str(folder)})
@@ -2428,6 +2429,8 @@ def test_a_watched_folder_runs_pdfs_as_they_are_added(app, tmp_path, monkeypatch
     assert small.locator("tr[data-status=done]").count() == 1
     assert small.locator("[data-again]").count() == 0
     (folder / "bad.pdf").write_bytes(b"not a PDF")
+    app.wait_for_selector("[data-unfinished]:has-text('Waiting for bad.pdf')", timeout=20_000)
+    (folder / "bad.pdf").write_bytes(b"not a PDF %%EOF")
     app.wait_for_selector(".watching:has-text('1 of 2 new PDFs done')", timeout=20_000)
     assert small.locator("details[open]").count() == 1                  # it stays open
     show(app, "merge_pdfs")
