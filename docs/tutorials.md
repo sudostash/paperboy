@@ -152,7 +152,8 @@ page), then click **Redact**: only what's ticked is removed, in a new copy.
 To do the same thing to many PDFs at once (say, take the hidden data out of a year of
 statements, stamp them CONFIDENTIAL and make them smaller), open **Build a workflow**.
 Drop the PDFs, or choose their folder, then add the steps in order: pick a tool, click
-**Add step**, and fill in its options as you would on its own screen. Click **Run
+**Add step**, and fill in its options as you would on its own screen. **Try it on one PDF**
+shows you the first page before and after, without saving anything in your folder. Click **Run
 workflow**: each PDF goes through every step, a bar shows how far it has got, and the
 copies are saved under the same names in a `processed` folder beside the originals. The
 list at the end says which were done (with **Open**) and why any failed; the rest still

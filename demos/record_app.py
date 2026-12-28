@@ -269,6 +269,11 @@ def play(page, folder: Path, pause: float) -> None:
         if tool == "add_watermark":
             film.type(".step[data-step=add_watermark] [data-field=text] input", "CONFIDENTIAL")
     film.wait(1)
+    film.click("[data-try]")                      # one PDF first, saved nowhere
+    page.wait_for_selector(".trial figure:nth-child(2) img:not([hidden])", timeout=60_000)
+    page.locator("[data-trial]").scroll_into_view_if_needed()
+    film.point(".trial figure:nth-child(2)")
+    film.wait(2.5)
     film.run()
     film.point(".workflow-files")
     film.wait(2)

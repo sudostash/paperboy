@@ -179,7 +179,8 @@ list.
   instead of one PDF at a time. Drop the PDFs, or choose a folder (tick **Include the
   PDFs in its subfolders** for theirs), then add the steps: pick a tool, **Add step**, and
   fill in its options as on its own screen (say Remove hidden data, then Add watermark,
-  then Make smaller). Reorder steps with the arrows; ✕ removes one. **Run workflow**
+  then Make smaller). Reorder steps with the arrows; ✕ removes one. **Try it on one PDF**
+  shows one PDF's first page before and after, saving nothing in your folder. **Run workflow**
   puts each PDF through every step and saves only the last result, under the same name
   in a `processed` folder beside them (or the folder you choose); the originals aren't
   changed. A bar shows how far it has got, with **Stop** to end it after the step

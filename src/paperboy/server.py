@@ -399,6 +399,10 @@ _BATCH_OWN_FOLDER: ContextVar[str | None] = ContextVar("paperboy_batch_own_folde
 # Called with each PDF of a batch and where its result would go: true leaves it out. The
 # app sets it, for a saved workflow to run only what it hasn't done.
 _BATCH_LEAVE_OUT: ContextVar = ContextVar("paperboy_batch_leave_out", default=None)
+# (A folder, PDFs already tried): a batch runs on one PDF only, the first it would run
+# that isn't one of those, and saves its result in that folder (the app's "Try it").
+_BATCH_TRIAL: ContextVar[tuple[Path, set[str]] | None] = ContextVar("paperboy_batch_trial",
+                                                                    default=None)
 # An Event that stops a batch once it's set, before its next step (the app's Stop button).
 _STOP: ContextVar = ContextVar("paperboy_stop", default=None)
 
@@ -2435,6 +2439,7 @@ def _batch_jobs(folder, input_paths, recursive: bool, output_dir, replace: bool
     # Resolved, so a link at an output's place can't redirect it.
     planned = [(f, resolve(str(dest / f.relative_to(base)), SETTINGS)) for f in files]
     leave_out = _BATCH_LEAVE_OUT.get()
+    everything = planned
     if leave_out is not None:
         planned = [(name, out) for name, out in planned if not leave_out(name, out)]
     if len(planned) > BATCH_MAX_FILES:
@@ -2442,6 +2447,11 @@ def _batch_jobs(folder, input_paths, recursive: bool, output_dir, replace: bool
                            f"{'PDFs' if leave_out is None else 'PDFs to run'}; a batch can "
                            f"process at most {BATCH_MAX_FILES}. Choose a smaller folder, or "
                            "pass input_paths")
+    trial = _BATCH_TRIAL.get()
+    if trial is not None:   # one it has done will do, if it has done them all
+        dest, tried = trial
+        planned = [(name, dest / out.name) for name, out in planned or everything
+                   if str(name) not in tried][:1]
     inputs = [f.resolve() for f in files]
     jobs, existing = [], []
     for name, out in planned:

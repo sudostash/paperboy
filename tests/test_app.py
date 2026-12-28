@@ -1508,6 +1508,63 @@ def test_what_to_try_again_must_be_among_the_pdfs(api, tmp_path, only, said):
     assert said in reply["error"] and not (folder / "processed").exists()
 
 
+def test_trying_a_workflow_runs_one_pdf_and_saves_nothing_in_the_folder(api, tmp_path):
+    folder = three(tmp_path)
+    before = sorted(folder.rglob("*"))
+    args = {"folder": str(folder), "recursive": True, "steps": WATERMARK}
+    result = api.run("batch_process", {**args, "tried": []})["result"]
+    assert ran(result) == {"a.pdf": "done"}
+    out = Path(result["files"][0]["output"])
+    assert "DRAFT" in _page_texts(api, out)[0]
+    assert folder not in out.parents and sorted(folder.rglob("*")) == before
+    assert out in api._made                                     # it can be opened
+    if os.name == "posix":
+        assert out.parent.stat().st_mode & 0o077 == 0            # by its user only
+    assert api.thumbnail(str(out)).startswith("data:image/png")
+    outside = _make_pdf_at(out.parent.parent / f"{out.parent.name}-other.pdf")
+    try:                                     # it, and nothing else out of PAPERBOY_ROOT
+        assert api.thumbnail(str(outside)) is None
+        (out.parent / "link.pdf").symlink_to(outside)
+        assert api.thumbnail(str(out.parent / "link.pdf")) is None
+        assert api.thumbnail(f"{out.parent}/../{outside.name}") is None
+    finally:
+        outside.unlink()
+    second = api.run("batch_process", {**args, "tried": [result["files"][0]["input"]]})["result"]
+    assert ran(second) == {"b.pdf": "done"}
+    assert not out.parent.exists()                              # the last try goes
+    last = [str((folder / n).resolve()) for n in ("a.pdf", "b.pdf", "sub/c.pdf")]
+    assert "tried on every PDF" in api.run("batch_process", {**args, "tried": last})["error"]
+    assert server._BATCH_TRIAL.get() is None
+    assert api.run("batch_process", args)["result"]["done"] == 3       # then for real
+
+
+def test_a_try_ignores_results_already_there_and_leaves_them(api, make_pdf, tmp_path):
+    a = make_pdf("a.pdf", 1)
+    args = {"input_paths": [str(a)], "steps": WATERMARK, "output_dir": str(tmp_path / "out")}
+    api.run("batch_process", args)
+    saved = (tmp_path / "out" / "a.pdf").read_bytes()
+    assert api.run("batch_process", {**args, "tried": []})["result"]["done"] == 1
+    assert (tmp_path / "out" / "a.pdf").read_bytes() == saved
+
+
+def test_trying_a_saved_workflow_takes_a_new_pdf_first_and_doesnt_count_as_done(api, monthly):
+    wf, folder = monthly
+    assert ran(run_saved(api, wf, tried=[])["result"]) == {"jan.pdf": "done"}    # all are done
+    _make_pdf_at(folder / "mar.pdf")
+    result = run_saved(api, wf, tried=[])["result"]
+    assert ran(result) == {"mar.pdf": "done"} and "skipped" not in result
+    assert run_saved(api, wf)["result"]["done"] == 1                       # still to be run
+
+
+def test_a_try_says_what_went_wrong(api, tmp_path):
+    (tmp_path / "bad.pdf").write_bytes(b"not a PDF")
+    args = {"input_paths": [str(tmp_path / "bad.pdf")], "steps": WATERMARK}
+    [f] = api.run("batch_process", {**args, "tried": []})["result"]["files"]
+    assert f["status"] == "failed" and "Could not open PDF" in f["error"]
+    for wrong in ("a.pdf", [5]):
+        assert "Choose the PDFs" in api.run("batch_process", {**args, "tried": wrong})["error"]
+
+
 def test_one_workflow_runs_at_a_time(api, make_pdf, monkeypatch):
     a = make_pdf("a.pdf", 1)
     second = []

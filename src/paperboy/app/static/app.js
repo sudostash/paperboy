@@ -1699,6 +1699,9 @@
       h("div", { class: "actions" },
         screen.replaceable ? h("label", { class: "check", for: replaceId }, replace,
                                h("span", { text: "Replace files that already exist" })) : null,
+        tool === "batch_process" ? h("button", { type: "button", class: "btn", "data-try": "",
+          text: "Try it on one PDF", title: "Run the steps on the first PDF, without saving it in your folder",
+          onclick: () => run({ tried: [] }) }) : null,
         runBtn),
       status].filter(Boolean));
     // The screen takes the focus, so a screen reader starts at its title and Tab goes on
@@ -1893,6 +1896,7 @@
     const args = collect();
     if (!args) return;
     if (again && again.only) args.only = again.only;
+    if (again && again.tried) args.tried = again.tried;
     const { screen, runBtn, status } = current;
     if (current.saved) args.workflow = current.saved.id;   // its results go in its own folder
     const here = current;
@@ -1906,6 +1910,11 @@
     if (watch) clearInterval(watch);
     if (current !== here) return;          // the user moved on to another tool
     runBtn.disabled = false;
+    if (again && again.tried && reply.result) {
+      status.replaceChildren(trialResult(reply.result, again.tried, args));
+      status.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      return;
+    }
     if (again && again.only && reply.result) reply.result = combined(again.result, reply.result);
     status.replaceChildren(reply.error ? failure(reply.error) : success(reply.result, screen));
     if (again && again.only && reply.error) status.append(workflowResult(again.result));   // still so
@@ -1952,6 +1961,33 @@
                     onclick: () => api.open(path) }),
       h("button", { type: "button", class: "btn small", text: "Show in Finder",
                     onclick: () => api.reveal(path) }));
+  }
+
+  // The steps tried on one PDF: its first page before and after, and the copy to open.
+  function trialResult(result, tried, args) {
+    const f = result.files[0];
+    const done = f.status === "done";
+    const picture = (path, password, label) => {
+      const img = h("img", { alt: `${label}: first page`, hidden: true });
+      const none = h("div", { class: "muted", text: "No preview" });
+      api.thumbnail(path, password || null).then((src) => {
+        if (src) { img.src = src; img.hidden = false; none.remove(); }
+      }).catch(() => {});
+      return h("figure", {}, img, none, h("figcaption", { text: label }));
+    };
+    const next = h("button", { type: "button", class: "btn small", "data-try-next": "", text: "Try another PDF",
+                               onclick: () => run({ tried: [...tried, f.input] }) });
+    const said = f.status === "no_matches" ? noMatches(f) : f.error || "It was stopped";
+    const unsure = (f.pages_without_text || []).length || (f.found_in || []).length;
+    return h("div", { class: `callout ${done ? unsure ? "warn" : "good" : f.status === "failed" ? "bad" : "warn"}`, "data-trial": "" },
+      h("h2", { text: done ? `Tried on ${basename(f.input)}` : `Tried on ${basename(f.input)}: ${f.status === "failed" ? "it failed" : "no copy was made"}` }),
+      done ? h("div", { class: "trial" }, picture(f.input, args.password, "Before"), picture(f.output, args.password, "After")) : h("p", { text: said }),
+      stillThere(f),
+      h("p", { text: done ? "This copy is temporary, and nothing was saved in your folder. If it looks right, click Run workflow."
+                          : "Nothing was saved in your folder." }),
+      h("div", { class: "row" },
+        done ? h("button", { type: "button", class: "btn small", text: "Open the copy", onclick: () => api.open(f.output) }) : null,
+        next));
   }
 
   // An earlier result with some of its PDFs run again: each PDF as it now stands.

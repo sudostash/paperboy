@@ -400,6 +400,11 @@ body.dragging .drop-veil { display: grid; }
 .step-add select { max-width: 320px; }
 .working.workflow progress { flex: 1; max-width: 260px; accent-color: var(--accent); }
 .callout.warn { background: var(--warn-soft); }
+.trial { display: flex; flex-wrap: wrap; gap: 20px; margin: 10px 0; }
+.trial figure { margin: 0; }
+.trial img { display: block; max-width: 240px; max-height: 240px; border: 1px solid var(--line, #ccc); background: #fff; }
+.trial img[hidden] { display: none; }
+.trial figcaption { font-size: 13px; margin-top: 4px; }
 .callout .again { margin-top: 12px; }
 .callout.small { padding: 8px 10px; margin-top: 6px; font-size: 13px; }
 .workflow-files .ok { color: var(--good); font-weight: 600; }
