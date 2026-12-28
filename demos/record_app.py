@@ -313,6 +313,7 @@ def play(page, folder: Path, pause: float) -> None:
     film.choose(".step-add select", "redact_pdf")
     film.click(".step-add button")
     film.type(".step[data-step=redact_pdf] [data-field=texts] textarea", "Jordan Rivera")
+    film.type("[data-field=name_pattern] input", "{name}-redacted")
     film.run()
     film.point("[data-still-there]")
     film.wait(4)
