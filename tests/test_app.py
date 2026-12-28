@@ -1576,7 +1576,8 @@ def test_one_workflow_runs_at_a_time(api, make_pdf, monkeypatch):
         return real(*args, **kwargs)
     monkeypatch.setattr(server, "_run_plan", run_plan)
     assert api.run("batch_process", {"input_paths": [str(a)], "steps": WATERMARK})["result"]
-    assert second == [{"error": "A workflow is already running: wait for it to finish"}]
+    assert second == [{"error": "A workflow is already running: wait for it to finish",
+                       "busy": True}]
     assert api.workflow_progress() is None
 
 

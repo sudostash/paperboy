@@ -16,6 +16,7 @@
   // What a saved workflow keeps besides its steps (Python's saved.OPTIONS).
   const SAVED_OPTIONS = ["folder", "recursive", "output_dir", "stop_on_error", "overwrite", "name_pattern"];
   const STOPPING = "Stopping after this step…";
+  const WATCH_EVERY_MS = 2000;     // how often watched folders are asked what's new
   const PROGRESS_EVERY_MS = 700;  // how often a running workflow is asked how far it's got
 
   let api = null;
@@ -92,7 +93,7 @@
     // Saved workflows aren't a tool, so they have a place of their own under Workflows.
     if (words.every((w) => "my saved workflows run again".includes(w))) {
       const first = menu.querySelector("button[data-tool=batch_process]");
-      const mine = h("button", { type: "button", "data-view": "saved", text: "My workflows",
+      const mine = h("button", { type: "button", "data-view": "saved", text: menuName(),
                                  "aria-current": viewing === "saved" ? "page" : null, onclick: showSaved });
       if (first) first.after(mine);
       else menu.append(h("h2", { text: "Workflows" }), mine);
@@ -1842,6 +1843,69 @@
                         onclick: () => show("batch_process", { ...s, options: {}, retype: [] }) })))));
   }
 
+  // --- watched folders (Python's watch.py) --------------------------------------------------
+
+  let watched = {};                // by workflow id, as Python last said
+  let watchTimer = null;
+
+  function menuName() {
+    const n = Object.values(watched).filter((w) => w.watching).length;
+    return n ? `My workflows (watching ${n})` : "My workflows";
+  }
+
+  // Keep asking while any folder is watched, wherever in the app the user is.
+  function keepWatching(now) {
+    if (!now || now.error) return;
+    watched = now;
+    const item = document.querySelector("#menu button[data-view=saved]");
+    if (item) item.textContent = menuName();
+    for (const card of document.querySelectorAll("[data-watch-status]")) card.show();
+    const any = Object.values(watched).some((w) => w.watching);
+    if (any && !watchTimer) {
+      watchTimer = setInterval(async () => keepWatching(await api.watching().catch(() => null)), WATCH_EVERY_MS);
+    } else if (!any && watchTimer) {
+      clearInterval(watchTimer);
+      watchTimer = null;
+    }
+  }
+
+  // The button that turns watching on and off, and what it has done: [button, status].
+  function watchWidget(wf) {
+    const button = h("button", { type: "button", class: "btn small", "data-watch": "", onclick: async () => {
+      button.disabled = true;
+      const on = !(watched[wf.id] && watched[wf.id].watching);
+      const got = await api.watch_workflow(wf.id, on).catch(() => ({ error: "Paperboy couldn't watch it" }));
+      button.disabled = false;
+      if (got.error) { status.replaceChildren(h("div", { class: "bad", text: got.error })); shown = null; return; }
+      keepWatching(got.watching);
+    } });
+    const status = h("div", { "data-watch-status": "", role: "status" });
+    let shown = null;
+    status.show = () => {
+      const w = watched[wf.id], on = Boolean(w && w.watching);
+      const now = JSON.stringify(w || null);
+      if (now === shown) return;                 // so what's open in it stays open
+      shown = now;
+      button.textContent = on ? "Stop watching" : "Watch folder";
+      button.setAttribute("aria-label", `${on ? "Stop watching" : "Watch"} the folder of ${wf.name}`);
+      const open = status.querySelector("details[open]");
+      const files = w ? w.files : [];
+      const count = (s) => files.filter((f) => f.status === s).length;
+      const said = !on ? null : w.running ? "Watching: running on a new PDF…"
+        : files.length ? `Watching: ${count("done")} of ${files.length} new ${files.length === 1 ? "PDF" : "PDFs"} done`
+        : "Watching: PDFs you add to the folder are run on their own, while Paperboy is open.";
+      status.replaceChildren(...[
+        said ? h("div", { class: "watching", text: said }) : null,
+        w && w.error ? h("div", { class: "bad", text: w.error }) : null,
+        files.length ? h("details", { open: Boolean(open) }, h("summary", { text: "What it did" }),
+          workflowResult({ output_dir: w.output_dir, files, watched: true, done: count("done"),
+                           no_matches: count("no_matches"), failed: count("failed"), not_run: 0 })) : null,
+      ].filter(Boolean));
+    };
+    status.show();
+    return [button, status];
+  }
+
   function savedCard(wf, title, reply) {
     const where = wf.options.folder
       ? `${wf.options.folder}${wf.options.recursive ? " and its subfolders" : ""}` : null;
@@ -1859,10 +1923,14 @@
       actions.replaceChildren(sure);
       sure.querySelector("button").focus();
     }
+    // One that can run by itself, and replaces nothing, can watch its folder; one that
+    // stopped by itself says why.
+    const [watch, watchStatus] = wf.quick && !wf.options.overwrite || watched[wf.id] ? watchWidget(wf) : [null, null];
     const buttons = [
       !wf.problem && wf.quick ? h("button", { type: "button", class: "btn primary small", "data-run": "",
                                               text: "Run now", "aria-label": `Run ${wf.name} now`,
                                               onclick: () => { show("batch_process", wf); run(); } }) : null,
+      watch,
       h("button", { type: "button", class: "btn small", "data-open": "", text: "Open",
                     "aria-label": `Open ${wf.name}`, onclick: () => show("batch_process", wf) }),
       h("button", { type: "button", class: "btn small", "data-delete": "", text: "Delete",
@@ -1880,7 +1948,7 @@
                                          text: `Saves into ${wf.options.output_dir}${wf.options.overwrite ? ", replacing files already there: open it to run" : ""}` })
         : h("div", { class: "muted", "data-saves-into": "", text: `Saves into ${resultsFolder(wf)}` }),
       wf.options.name_pattern ? h("div", { class: "muted", text: `Names results ${wf.options.name_pattern}` }) : null,
-      note.textContent ? note : null),
+      note.textContent ? note : null, watchStatus),
       actions);
     return card;
   }
@@ -2120,7 +2188,7 @@
           ...(result.folders || [result.output_dir]).map((folder) => savedRow(folder, true))] : null,
         result.mixed ? h("p", { "data-mixed": "", text: "The steps were changed between these runs, so the PDFs " +
           "run again had the steps as they are now, and the others didn't." }) : null,
-        againButton({ ...result, files })),
+        result.watched ? null : againButton({ ...result, files })),
       h("div", { class: "table-wrap" }, h("table", { class: "result-table workflow-files" },
         h("thead", {}, h("tr", {}, h("th", { text: "PDF" }), h("th", { text: "Result" }))),
         h("tbody", {}, rows))));

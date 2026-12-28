@@ -14,7 +14,8 @@ still holds.)
 
 A workflow the user saves is kept on this computer (saved.py): its steps and options,
 never a password. What comes back from disk is checked again, since a file there may
-have been edited by anything.
+have been edited by anything. While the app is open it can watch a saved workflow's
+folder and run it on the PDFs added there (watch.py), if the user turns that on.
 
 Review personal data works as the MCP server's review page does: Python finds the data
 and keeps what it found; the page says only which of those items to redact, and the
@@ -47,7 +48,7 @@ from pydantic_core import to_jsonable_python
 from .. import __version__
 from ..config import Settings
 from ..errors import PdfUserError
-from . import catalog, done, saved
+from . import catalog, done, saved, watch
 
 logger = logging.getLogger("paperboy.app")
 
@@ -149,6 +150,7 @@ class Api:
         self._trial: tempfile.TemporaryDirectory | None = None   # what "Try it" last made
         self._stop = threading.Event()        # set to stop the running workflow
         self._saved = saved.Store(workflows or saved.default_dir())   # saved workflows
+        self._watcher = watch.Watcher(self._waiting, self._run_watched)
 
     # --- set up by the window -------------------------------------------------------
 
@@ -340,13 +342,16 @@ class Api:
     def run(self, tool: str, args: dict) -> dict:
         """Run a tool that has a screen, as the MCP server would: {"result": ...} or
         {"error": message}."""
+        return self._run(tool, args)
+
+    def _run(self, tool: str, args: dict) -> dict:
         if tool not in catalog.by_tool():
             return {"error": "Unknown tool"}
         if not isinstance(args, dict):
             return {"error": "Check the form"}
         with self._lock:
             if self._updating:
-                return {"error": UPDATED}
+                return {"error": UPDATED, "busy": True}
             self._running += 1
         try:
             if tool == "redact_sensitive_data":
@@ -450,7 +455,8 @@ class Api:
                               bool(args.get("overwrite")))
         with self._lock:
             if self._progress is not None:
-                return {"error": "A workflow is already running: wait for it to finish"}
+                return {"error": "A workflow is already running: wait for it to finish",
+                        "busy": True}
             self._progress = {"done": 0, "total": 0, "message": "Starting"}
             self._stop.clear()
 
@@ -585,7 +591,75 @@ class Api:
             self._saved.delete(workflow_id)
         except PdfUserError as exc:
             return {"error": str(exc)}
+        self._watch_no_more(workflow_id)
         return {"deleted": True}
+
+    # --- watching their folders -----------------------------------------------------------
+
+    @_own_page
+    def watch_workflow(self, workflow_id: str, on: bool) -> dict:
+        """Watch a saved workflow's folder, running it on each PDF added there, or stop.
+        {"watching": what watching() says} or {"error": why it can't be}."""
+        if not on:
+            self._watch_no_more(workflow_id)
+            return {"watching": self._watcher.state()}
+        try:
+            self._watcher.start(workflow_id)
+        except (PdfUserError, _server().ToolError) as exc:
+            return {"error": _in_app_words(str(exc))}
+        return {"watching": self._watcher.state()}
+
+    @_own_page
+    def watching(self) -> dict:
+        """The workflows whose folders are watched (see watch.Watcher.state)."""
+        return self._watcher.state()
+
+    def _watch_no_more(self, workflow_id: str) -> None:
+        if isinstance(workflow_id, str) and self._watcher.stop(workflow_id):
+            self._stop.set()                     # what it's running ends after its step
+
+    def _watched(self, workflow_id: str) -> dict:
+        """A saved workflow, as its folder is watched: only one that runs by itself, and
+        can't replace a file."""
+        try:
+            wf = self._described(self._saved.get(workflow_id), self._steps())
+        except PdfUserError as exc:
+            raise watch.Unwatchable(str(exc)) from None
+        if not wf["options"].get("folder"):
+            raise watch.Unwatchable("Choose the folder to watch: open the workflow, choose its "
+                                    "folder and save the changes")
+        if wf["options"].get("overwrite"):
+            raise watch.Unwatchable('It can\'t be watched with "Replace files that already '
+                                    'exist" ticked: open it, untick that and save the changes')
+        if not wf["quick"]:
+            raise watch.Unwatchable("It needs something from you each time it runs, so it "
+                                    "can't run by itself")
+        return wf
+
+    def _waiting(self, workflow_id: str) -> dict[str, list[int]]:
+        """The PDFs a watched workflow would run on, new or not, each with its size and
+        time of change."""
+        from ..paths import resolve
+        server, wf = _server(), self._watched(workflow_id)
+        options = wf["options"]
+        folder = resolve(options["folder"], self._settings)
+        listing = server._LIST_ROOT.set(folder)
+        saving = server._BATCH_OWN_FOLDER.set(wf["results"])
+        try:
+            _, _, files = server._batch_sources(str(folder), None,
+                                                options.get("recursive", False),
+                                                options.get("output_dir"))
+        except PdfUserError as exc:
+            raise PdfUserError(_in_app_words(str(exc))) from None
+        finally:
+            server._BATCH_OWN_FOLDER.reset(saving)
+            server._LIST_ROOT.reset(listing)
+        return {str(f): mark for f in files if (mark := done.mark(f))}
+
+    def _run_watched(self, workflow_id: str, paths: list[str]) -> dict:
+        wf = self._watched(workflow_id)
+        return self._run("batch_process", {**wf["options"], "steps": wf["steps"],
+                                           "workflow": workflow_id, "only": paths})
 
     @staticmethod
     def _out_of_order(steps: list, known: dict) -> str | None:
