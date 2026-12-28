@@ -306,13 +306,16 @@ def play(page, folder: Path, pause: float) -> None:
     film.point(".workflow-files")
     film.wait(3)
 
-    # A name redacted from every PDF of a folder: one has it, one doesn't (no matches,
-    # and no copy), and one is a scan, whose words can't be searched, so it says so.
+    # A name and personal data redacted from every PDF of a folder: one has them, one
+    # doesn't (no matches, and no copy), and one is a scan, whose words can't be searched,
+    # so it says so.
     film.click("#menu button[data-tool=batch_process]")
     film.click("[data-field=folder] button:has-text('Choose…')")
     film.choose(".step-add select", "redact_pdf")
     film.click(".step-add button")
     film.type(".step[data-step=redact_pdf] [data-field=texts] textarea", "Jordan Rivera")
+    for kind in ("email", "phone", "card_number"):          # and personal data, by kind
+        film.click(f".step[data-step=redact_pdf] [data-field=kinds] input[value={kind}]")
     film.type("[data-field=name_pattern] input", "{name}-redacted")
     film.run()
     film.point("[data-still-there]")
