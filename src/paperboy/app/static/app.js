@@ -534,7 +534,8 @@
              get() {
                const on = field.options.filter((o, i) => boxes[i].box.checked).map((o) => o.value);
                return on.length ? on : undefined;
-             } };
+             },
+             set(value) { for (const { box } of boxes) box.checked = value.includes(box.value); } };
   }
 
   function passwordWidget(field, linked) {
@@ -2065,9 +2066,9 @@
     if (scans.length) {
       const shown = scans.slice(0, 10).join(", ") + (scans.length > 10 ? ` and ${scans.length - 10} more` : "");
       said.push(`${scans.length === 1 ? `Page ${shown} has` : `Pages ${shown} have`} no text to search (a scan?), ` +
-        "so the words could still be there. Add Make text searchable (OCR) before the redaction, or box them in Redact.");
+        "so what you asked to redact could still be there. Add Make text searchable (OCR) before the redaction, or box them in Redact.");
     }
-    if (places.length) said.push(`The words are elsewhere in the file: ${places.join(", ")}.`);
+    if (places.length) said.push(`What you asked to redact is elsewhere in the file: ${places.join(", ")}.`);
     if (f.elsewhere_unchecked) said.push("Its title, bookmarks, comments and form values couldn't be checked.");
     if (attached) {
       said.push(`${attached === 1 ? "Its attached file" : `Its ${attached} attached files`} can't be searched. ` +
@@ -2117,7 +2118,7 @@
           "from before something changed (see below). To run " + (stale === 1 ? "it" : "them") +
           ' again, tick "Replace files that already exist": that runs every PDF.' }) : null,
         unsure ? h("p", { "data-unsure": "", text: `Check ${unsure === 1 ? "1 PDF" : `${unsure} PDFs`} before sharing: ` +
-          "words you asked to redact could still be in " + (unsure === 1 ? "it" : "them") + " (see below)." }) : null,
+          "what you asked to redact could still be in " + (unsure === 1 ? "it" : "them") + " (see below)." }) : null,
         result.done || skipped.length ? [h("div", {}, "Saved in:"),
           ...(result.folders || [result.output_dir]).map((folder) => savedRow(folder, true))] : null,
         result.mixed ? h("p", { "data-mixed": "", text: "The steps were changed between these runs, so the PDFs " +

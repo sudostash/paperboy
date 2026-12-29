@@ -604,8 +604,9 @@ class RedactArea(TypedDict):
 
 class RedactMatch(TypedDict):
     page: int                              # 1-based
-    source: str                            # the text or pattern that matched
-    text: str                              # what it matched (whitespace collapsed)
+    source: str                            # the text, pattern or kind that matched
+    text: str                              # what it matched (whitespace collapsed; masked
+    #                                        for a kind of personal data)
 
 
 class RedactedPage(TypedDict):

@@ -1613,6 +1613,10 @@ def sanitize_pdf(
                                remove_attachments, remove_comments, password)
 
 
+SensitiveKindInput = Literal["email", "phone", "card_number", "iban", "us_ssn",
+                             "uk_ni_number", "date_of_birth"]
+
+
 @_tool(_writes("Redact PDF"))
 @_guard
 def redact_pdf(
@@ -1629,6 +1633,7 @@ def redact_pdf(
     dpi: int = 150,
     password: str | None = None,
     overwrite: bool | None = None,
+    kinds: Annotated[list[SensitiveKindInput] | None, Field(min_length=1)] = None,
 ) -> RedactResult:
     """Redact a PDF for real: write a copy (default "<name>_redacted.pdf") from which
     the text, pictures and drawings under the redacted areas are removed, not just
@@ -1638,11 +1643,16 @@ def redact_pdf(
       addresses (ignoring case unless match_case);
     - areas: [{"page": 1, "rect": [left, bottom, right, top]}] in PDF points, in the
       page's own coordinates (as search_text gives rectangles), e.g. for a signature.
-    pages limits where texts and patterns are searched (default all). Every character
+    - kinds: kinds of personal data, as find_sensitive_data finds them ("email", "phone",
+      "card_number", "iban", "us_ssn", "uk_ni_number", "date_of_birth"). Everything found
+      is redacted without anyone reviewing it, which suits a batch: names and addresses
+      aren't recognised, some data can be missed and a look-alike number can go. To let
+      the user choose item by item, use redact_sensitive_data. They are listed masked.
+    pages limits where texts, patterns and kinds are searched (default all). Every character
     whose centre is in an area is removed; pictures have the pixels there blanked;
     drawings wholly inside are removed; annotations touching an area are removed (a form
     field entirely, with its value). Areas are painted over in fill ("black", "white",
-    or "none"). The texts and patterns are also replaced with "[redacted]" in metadata,
+    or "none"). What texts, patterns and kinds find is also replaced with "[redacted]" in metadata,
     bookmarks, comments, form values and alt text anywhere in the file.
 
     Each rewritten page is read back to confirm nothing is left under an area and
@@ -1662,7 +1672,7 @@ def redact_pdf(
     src = require_input(input_path, SETTINGS)
     out = prepare_output(src, output_path, "_redacted", _overwrite(overwrite), SETTINGS)
     return engine.redact_pdf(src, out, SETTINGS, texts, patterns, areas, pages, match_case,
-                             whole_word, fill, rasterize, dpi, password)
+                             whole_word, fill, rasterize, dpi, password, kinds=kinds)
 
 
 @_tool(_writes("Edit text"))
@@ -1782,10 +1792,6 @@ def translate_pdf(
     out = prepare_output(src, output_path, "_translated", _overwrite(overwrite), SETTINGS)
     return engine.translate_pdf(src, out, SETTINGS, digest, translations, language,
                                 password)
-
-
-SensitiveKindInput = Literal["email", "phone", "card_number", "iban", "us_ssn",
-                             "uk_ni_number", "date_of_birth"]
 
 
 @_tool(_reads("Find personal data"))
@@ -2178,7 +2184,7 @@ def _step_runners() -> dict:
         "set_outline": lambda s, o, a, pw: engine.set_outline(s, o, a["entries"], S, pw),
         "redact_pdf": lambda s, o, a, pw: engine.redact_pdf(
             s, o, S, a["texts"], a["patterns"], a["areas"], a["pages"], a["match_case"],
-            a["whole_word"], a["fill"], a["rasterize"], a["dpi"], pw),
+            a["whole_word"], a["fill"], a["rasterize"], a["dpi"], pw, kinds=a["kinds"]),
         "ocr_pdf": lambda s, o, a, pw: engine.ocr_pdf(
             s, o, S, a["language"], a["pages"], a["skip_pages_with_text"], a["dpi"], pw),
         "convert_to_pdfa": lambda s, o, a, pw: engine.convert_to_pdfa(s, o, S, pw),

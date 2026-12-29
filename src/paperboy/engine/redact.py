@@ -46,6 +46,7 @@ from .base import (
     worker_env,
 )
 from .extract import _page_resources
+from .personal import KINDS, PATTERN_OF, SEARCHES, mask
 from .redact_content import (
     Areas,
     Budget,
@@ -67,6 +68,7 @@ MAX_PATTERNS = 20
 MAX_PATTERN = 300          # characters in a pattern
 MAX_AREAS = 2_000
 MAX_MATCHES = 50_000       # matches one call may redact
+MAX_ROUNDS = 5             # searches again, for what redacting a match uncovers
 MAX_LISTED = 1_000         # matches listed in the result
 MAX_MATCH_TEXT = 200
 MAX_PATTERN_TEXT = 20_000_000  # characters of text matched against patterns per call
@@ -96,6 +98,7 @@ _TEXT_KEYS = {"/Title", "/Author", "/Subject", "/Keywords", "/Creator", "/Produc
               "/Dest", "/D", "/Names"}
 # Streams of text: scripts, rich text, XFA forms.
 _TEXT_STREAMS = {"/JS": "scripts", "/RC": "comments", "/XFA": "XFA form data"}
+_PDF_DATE = re.compile(r"D:\d{4,14}(?!\d)")
 MAX_TEXT_STREAM = 4 * 2**20
 
 
@@ -225,10 +228,53 @@ def _located(chars, start: int, count: int, index: int) -> list[tuple]:
     return boxes
 
 
+def _kind_patterns(kinds) -> list[str]:
+    """The patterns that find the *kinds* of personal data."""
+    if kinds is None:
+        return []
+    if not isinstance(kinds, list) or not kinds:
+        raise PdfUserError("kinds must be a non-empty list")
+    unknown = [k for k in kinds if k not in KINDS]
+    if unknown:
+        raise PdfUserError(f"Unknown kind {unknown[0]!r}; use any of: {', '.join(KINDS)}")
+    return [PATTERN_OF[k] for k in dict.fromkeys(kinds)]
+
+
 def _run_patterns(patterns: list[str], texts: list[str], ignore_case: bool,
                   deadline: float) -> list[list[int]]:
-    """Every match of the patterns in the texts, as [text, pattern, start, end], found
-    by pattern_worker in a process that is killed if it runs too long."""
+    """Every match of the patterns in the texts, as [text, pattern, start, end]. The kinds
+    of personal data are looked for again without what was found, until there is no more:
+    one item can hide another beside it."""
+    found = _run_once(patterns, texts, ignore_case, deadline)
+    kinds = [i for i, p in enumerate(patterns) if p in SEARCHES]
+    new = [m for m in found if m[1] in kinds]
+    for _ in range(MAX_ROUNDS):
+        if not new:
+            return found
+        texts = list(texts)
+        cut: dict[int, list] = {}
+        for t, _p, start, end in new:
+            cut.setdefault(t, []).append((start, end))
+        for t, places in cut.items():
+            parts, at = [], 0
+            for start, end in _merge(places):
+                parts += [texts[t][at:start], "\n" * (end - start)]
+                at = end
+            texts[t] = "".join(parts) + texts[t][at:]
+        which = sorted(cut)                        # only these can have changed
+        new = [[which[t], kinds[p], start, end] for t, p, start, end in _run_once(
+            [patterns[i] for i in kinds], [texts[t] for t in which], ignore_case, deadline)]
+        found += new
+    if new:
+        raise PdfUserError("The personal data in this PDF couldn't all be told apart; nothing "
+                           "was written")
+    return found
+
+
+def _run_once(patterns: list[str], texts: list[str], ignore_case: bool,
+              deadline: float) -> list[list[int]]:
+    """One search for the patterns by pattern_worker, in a process that is killed if it
+    runs too long."""
     seconds = min(PATTERN_TIME_LIMIT_S, deadline - time.monotonic())
     request = {"patterns": patterns, "texts": texts, "ignore_case": ignore_case,
                "max_matches": MAX_MATCHES, "cpu_seconds": max(1, int(seconds) + 1),
@@ -242,15 +288,15 @@ def _run_patterns(patterns: list[str], texts: list[str], ignore_case: bool,
         proc = None
     if proc is None or proc.returncode != 0:
         raise PdfUserError("The patterns took too long to match this document (some "
-                           "patterns can take very long on some text); make them simpler. "
-                           "Nothing was written")
+                           "patterns can take very long on some text); make them simpler, or "
+                           "search fewer pages at a time. Nothing was written")
     answer = json.loads(proc.stdout)
     if "invalid" in answer:
         raise PdfUserError(f"Pattern {answer['invalid'] + 1} is not a valid regular "
                            f"expression: {answer['error']}")
     if answer["truncated"]:
         raise PdfUserError(f"The patterns match more than {MAX_MATCHES} times; make them "
-                           "more specific")
+                           "more specific, or redact fewer pages at a time")
     return answer["matches"]
 
 
@@ -556,21 +602,31 @@ def _scrub(pdf: pikepdf.Pdf, texts: list[str], patterns: list[str], match_case: 
     stream_spans: dict[int, list[tuple[int, int]]] = {
         i: [m.span() for r in literal for m in r.finditer(text)]
         for i, (*_, text, _) in enumerate(streams) if text is not None}
-    hidden = {i for i, (*_, text, _) in enumerate(streams) if text is not None and not
-              stream_spans.get(i) and any(r.search(html.unescape(text)) for r in literal)}
+    # What matches only once unescaped (bob&#64;example.com): the stream is removed.
+    plain = [html.unescape(text or "") for *_, text, _ in streams]
+    hidden = {i for i, text in enumerate(plain)
+              if sum(1 for r in literal for _ in r.finditer(text)) > len(stream_spans.get(i, ()))}
     if patterns:
         strings = [e[-1] for e in entries] + [t or "" for _, t in xmp] + \
-            [t or "" for *_, t, _ in streams]
+            [t or "" for *_, t, _ in streams] + plain
         if sum(map(len, strings)) > MAX_PATTERN_TEXT:
             raise PdfUserError("This document has too much text outside its pages to match "
                                "patterns against")
-        for t, _, start, end in _run_patterns(patterns, strings, not match_case, deadline):
+        raw, unescaped = [0] * len(streams), [0] * len(streams)
+        for t, p, start, end in _run_patterns(patterns, strings, not match_case, deadline):
+            if t < len(entries) and patterns[p] in SEARCHES \
+                    and (date := _PDF_DATE.match(entries[t][-1])) and end <= date.end():
+                continue  # its digits can pass for a card number's
             if t < len(entries):
                 spans.setdefault(t, []).append((start, end))
             elif t < len(entries) + len(xmp):
                 xmp_hits.add(t - len(entries))
+            elif (n := t - len(entries) - len(xmp)) < len(streams):
+                stream_spans.setdefault(n, []).append((start, end))
+                raw[n] += 1
             else:
-                stream_spans.setdefault(t - len(entries) - len(xmp), []).append((start, end))
+                unescaped[n - len(streams)] += 1
+        hidden |= {i for i in range(len(streams)) if unescaped[i] > raw[i]}
     # Comments and form fields change only if their text matches: check before any does.
     touched = {entries[i][3] for i in spans} | {
         streams[i][2] for i in range(len(streams))
@@ -586,8 +642,7 @@ def _scrub(pdf: pikepdf.Pdf, texts: list[str], patterns: list[str], match_case: 
     renamed = []
     for i, found in spans.items():
         owner, container, key, place, text = entries[i]
-        for start, end in _merge(found)[::-1]:
-            text = text[:start] + REPLACEMENT + text[end:]
+        text = _replaced(text, found)
         container[key] = pikepdf.String(text)
         places.add(place)
         if isinstance(container, pikepdf.Array) and isinstance(owner.get("/Names"),
@@ -611,8 +666,7 @@ def _scrub(pdf: pikepdf.Pdf, texts: list[str], patterns: list[str], match_case: 
             else:
                 del container[key]
         elif found:
-            for start, end in _merge(found)[::-1]:
-                text = text[:start] + REPLACEMENT + text[end:]
+            text = _replaced(text, found)
             container[key] = pikepdf.Stream(pdf, text.encode(codec, "replace"))
         else:
             continue
@@ -673,6 +727,14 @@ def _rebuild_name_trees(pdf: pikepdf.Pdf, renamed: list) -> None:
         keyed.sort(key=lambda item: item[0])
         flat = [x for _, key, value in keyed for x in (key, value)]
         names[tree_key] = pdf.make_indirect(pikepdf.Dictionary(Names=pikepdf.Array(flat)))
+
+
+def _replaced(text: str, spans: list[tuple[int, int]]) -> str:
+    parts, at = [], 0
+    for start, end in _merge(spans):
+        parts += [text[at:start], REPLACEMENT]
+        at = end
+    return "".join(parts) + text[at:]
 
 
 def _merge(spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
@@ -1144,7 +1206,37 @@ def _flattened(data: bytes, deadline: float) -> bytes:
 # --- the tool ---------------------------------------------------------------------------
 
 
-def redact_pdf(
+class _Uncovered(Exception):
+    """The check of the redacted pages found matches in places that weren't redacted."""
+
+    def __init__(self, matches: list) -> None:
+        self.matches = matches
+
+
+def _covered(rect, by) -> bool:
+    """Whether a redacted area takes in (nearly) all of *rect*, left to right."""
+    left, bottom, right, top = rect
+    middle = (bottom + top) / 2
+    return any(a <= left + 1 and c >= right - 1 and b <= middle <= d for a, b, c, d in by)
+
+
+def redact_pdf(path: Path, out: Path, settings: Settings, *args, **kwargs) -> RedactResult:
+    """Write a copy with the texts, pattern matches and areas redacted: see _redact.
+    Personal data that redacting uncovers (found only once what stood beside it has gone)
+    is redacted too."""
+    more: list = []
+    deadline = time.monotonic() + REDACT_TIME_LIMIT_S
+    for _ in range(MAX_ROUNDS):
+        try:
+            return _redact(path, out, settings, *args, **kwargs, more=more,
+                           deadline=deadline)
+        except _Uncovered as exc:
+            more += exc.matches
+    raise PdfUserError("Each time personal data is redacted, more is found beside it; "
+                       "nothing was written. Redact it with areas")
+
+
+def _redact(
     path: Path,
     out: Path,
     settings: Settings,
@@ -1160,14 +1252,19 @@ def redact_pdf(
     password: str | None = None,
     data: bytes | None = None,
     located: dict[int, list[tuple]] | None = None,
+    kinds: list[str] | None = None,
+    more: list | tuple = (),
+    deadline: float = 0,
 ) -> RedactResult:
     """Write a copy with the texts, pattern matches and areas redacted. *data*: the
     file's bytes, when the caller has already read (and checked) them. *located*: areas
     of text already found, by page index, used as found (like matches, not clipped to
-    the media box: text outside it is invisible but can still be read)."""
+    the media box: text outside it is invisible but can still be read). *kinds*: kinds
+    of personal data to find and redact, all of them, as sensitive.py finds them. *more*:
+    matches an earlier try uncovered."""
     texts, patterns = _check_inputs(texts, patterns, fill, rasterize, dpi)
+    patterns += [p for p in _kind_patterns(kinds) if p not in patterns]
     paint = None if fill == "none" else fill
-    deadline = time.monotonic() + REDACT_TIME_LIMIT_S
     with open_pdf(path.read_bytes() if data is None else data, settings,
                   password) as pdf:
         require_modify_permission(pdf)
@@ -1182,7 +1279,7 @@ def redact_pdf(
         for index, rects in (located or {}).items():
             wanted.setdefault(index, []).extend(tuple(r) for r in rects)
         if not (texts or patterns or wanted):
-            raise PdfUserError("Give texts, patterns or areas to redact")
+            raise PdfUserError("Give texts, patterns, kinds or areas to redact")
         targets = parse_pages(pages, total, dedupe=True) if pages else list(range(total))
         sizes: dict = {}
 
@@ -1206,6 +1303,7 @@ def redact_pdf(
                 search = _open(_flattened(before, deadline))  # text in annotations shows there too
                 matches, without = _find(search, targets, texts, patterns, match_case,
                                          whole_word, deadline)
+                matches += more
                 for index, _, _, rects in matches:
                     wanted.setdefault(index, []).extend(rects)
             if not wanted:
@@ -1223,9 +1321,11 @@ def redact_pdf(
                 if attached:
                     hint += (f" It has {attached} attached "
                              f"{'file' if attached == 1 else 'files'}, which can't be searched.")
-                raise NoMatches(f"Nothing to redact: the texts and patterns weren't found."
-                                f"{hint} Nothing was written", without[:MAX_LISTED], places,
-                                attached, unchecked)
+                missing = ("no personal data of the kinds asked for was found"
+                           if kinds and not texts and len(patterns) == len(set(kinds))
+                           else "the texts and patterns weren't found")
+                raise NoMatches(f"Nothing to redact: {missing}.{hint} Nothing was written",
+                                without[:MAX_LISTED], places, attached, unchecked)
 
             budget = Budget(deadline)
             report: dict[int, dict] = {}
@@ -1278,12 +1378,15 @@ def redact_pdf(
                 if (texts or patterns) and report:  # and the texts can't be found again
                     again = _open(_flattened(after, deadline))
                     try:
-                        left = {m[0] for m in _find(again, sorted(report), texts, patterns,
-                                                    match_case, whole_word, deadline,
-                                                    locate=False)[0]}
+                        found = _find(again, sorted(report), texts, patterns, match_case,
+                                      whole_word, deadline)[0]
                     finally:
                         _close(again)
-                    for index in left:
+                    uncovered = [m for m in found if m[1] in SEARCHES
+                                 and not all(_covered(r, wanted[m[0]]) for r in m[3])]
+                    if uncovered:
+                        raise _Uncovered(uncovered)
+                    for index in {m[0] for m in found}:
                         fallback[index] = "the text could still be found on it"
                         del report[index]
             if fallback and rasterize == "never":
@@ -1333,7 +1436,8 @@ def redact_pdf(
                  deterministic_id=not protection.encryption,
                  fix_metadata_version=False)  # leave XMP alone (it may be malformed)
 
-    listed = [{"page": i + 1, "source": source, "text": text}
+    listed = [{"page": i + 1, "source": SEARCHES.get(source, source),
+               "text": mask(SEARCHES[source], text) if source in SEARCHES else text}
               for i, source, text, _ in matches[:MAX_LISTED]]
     zero = {"text_removed": 0, "images_edited": 0, "images_removed": 0,
             "drawings_removed": 0}

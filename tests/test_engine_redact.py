@@ -242,7 +242,7 @@ def test_when_the_rest_of_the_file_cannot_be_checked_it_says_so(tmp_path, settin
 
 
 @pytest.mark.parametrize(("kwargs", "message"), [
-    ({}, "Give texts, patterns or areas"),
+    ({}, "Give texts, patterns, kinds or areas"),
     ({"texts": "John"}, "must be lists"),
     ({"patterns": "x"}, "must be lists"),
     ({"texts": ["x"] * 51 + [str(i) for i in range(51)]}, "at most 50 texts"),

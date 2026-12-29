@@ -120,7 +120,7 @@ and a demo video for each.
 | `inspect_hidden_data` | Report what a PDF carries besides its pages: metadata (author, software), scripts and risky actions, attachments, comments, application data, earlier saved versions *(read-only)* |
 | `scan_pdf` | Risk report for a PDF you didn't make: scripts (especially ones that run on open), actions that run without a click, program-launching actions, attachments that are programs or disguise their type (attached PDFs are scanned too), disguised names, data hidden around the file, and known malware if ClamAV is installed. Verdict: no active content found / active content / suspicious, never "safe" *(read-only)* |
 | `sanitize_pdf` | Write a copy safe to share without that hidden data (comments optional); links, bookmarks and accessibility structure are kept |
-| `redact_pdf` | Redact for real: text (words, phrases or regular expressions such as email addresses) and areas of pages (a signature, a photo) are removed from the file, not just covered. Characters are taken out of the page, pictures have their pixels blanked, drawings and annotations there go, and the same text is replaced in metadata, bookmarks, comments and form values. Every page is checked afterwards; one that can't be redacted exactly becomes a picture of itself |
+| `redact_pdf` | Redact for real: text (words, phrases or regular expressions such as email addresses) and areas of pages (a signature, a photo) are removed from the file, not just covered. Characters are taken out of the page, pictures have their pixels blanked, drawings and annotations there go, and the same text is replaced in metadata, bookmarks, comments and form values. `kinds` finds and redacts personal data (email addresses, phone and card numbers, IBANs and the like) without a review of each item. Every page is checked afterwards; one that can't be redacted exactly becomes a picture of itself |
 | `find_sensitive_data` | Find personal data in the text: email addresses, phone numbers, payment card numbers and IBANs (check digits verified), US social security and UK National Insurance numbers, dates of birth, and any names or addresses the assistant names. Listed by kind and page, masked, so the data stays out of the chat *(read-only)* |
 | `redact_sensitive_data` | Redact the personal data you approve: you review every item on a local page, each shown where it is on its page, and untick what should stay. Only what you leave ticked is redacted, for real (as `redact_pdf`) |
 | `ocr_pdf` | Make scans searchable: Tesseract OCR reads each page and an invisible text layer is placed over the words, so they can be searched, selected and copied; the pages look exactly as before. Pages that already have text are skipped; any installed language *(needs Tesseract)* |
@@ -194,14 +194,21 @@ list.
   redaction). Up to 100 PDFs and 20 steps at a time; Add a
   password and Make it PDF/A must be the last step. What's drawn or read from one PDF
   (boxes to redact, a form's fields, personal data to review) can't be a step; a step
-  can redact words and patterns, and removing a password uses the one under **More
+  can redact words, patterns and kinds of personal data, and removing a password uses the one under **More
   options**. This is `batch_process`; picking the folder yourself means it needs no
   `PAPERBOY_ROOT`.
 - **Start from a ready-made workflow:** My workflows also offers *Prepare to share* (hidden
   data and comments out, then smaller), *Lock a filled-in form* (the same, with form answers
-  fixed into the pages), *Small enough to email*, *Stamp as draft* and *Make scans
-  searchable*. **Use** opens one with its steps filled in; nothing runs until you choose
-  the PDFs and click **Run workflow**. None of them redacts what's on the pages.
+  fixed into the pages), *Remove personal data* (below), *Small enough to email*, *Stamp as
+  draft* and *Make scans searchable*. **Use** opens one with its steps filled in; nothing runs until you choose
+  the PDFs and click **Run workflow**. *Remove personal data* is the only one
+  that redacts what's on the pages.
+- **Redact personal data in many PDFs:** tick the kinds under **Personal data** in a
+  Redact step (or in Redact, for one PDF). All that's found is removed without showing you
+  each item, so check the copies before sharing: names and addresses aren't recognised
+  (add them as words), something written unusually can be missed, and a number that only
+  looks like a phone or card number can go. A PDF with none says **No matches** and gets
+  no copy.
 - **Save a workflow to run again:** under the steps, give it a name and click **Save
   workflow**. **My workflows** (under Workflows) lists what you've saved, each with its
   steps and folder, and where it saves: a folder of its own inside `processed`
@@ -776,7 +783,12 @@ All configuration is environment variables. Sensible defaults; nothing is requir
   (`overwrite=true` can replace an existing file), so clients keep asking first. No tool
   touches the network (`openWorldHint: false`). Hints are advisory; the server-side checks
   above are what enforce safety.
-- **You approve each redaction of personal data.** `redact_sensitive_data` never redacts
+- **Automatic redaction of personal data isn't a guarantee.** `redact_pdf`'s `kinds`
+  removes everything of the kinds asked for that it finds, with no review, from the pages
+  and from the file's details, bookmarks, comments and form values. It finds what
+  `find_sensitive_data` does, with the same gaps, and lists it masked (`***1111`), so the
+  data doesn't reach the assistant. Scanned pages are listed as having no text.
+- **You approve each redaction with `redact_sensitive_data`.** It never redacts
   what the assistant picks. It opens a one-time review page on `127.0.0.1` (served as the
   password page is: unguessable token, exact `Host`, never logged, expires after 30
   minutes) listing every item found with a picture of where it is. Only the items you

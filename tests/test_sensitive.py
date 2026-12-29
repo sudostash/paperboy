@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import http.client
 import io
+import random
 import re
 import time
 import urllib.parse
@@ -17,6 +18,7 @@ from reportlab.pdfgen import canvas
 
 import paperboy.server as S
 from paperboy import review_page as R
+from paperboy.engine import personal as P
 from paperboy.engine import sensitive as E
 from paperboy.errors import PdfUserError
 
@@ -116,7 +118,285 @@ def test_bad_searches_are_refused(doc, settings, kwargs, message):
     ("email", "a@b.co", True),
 ])
 def test_matches_are_checked_as_the_data_itself_is(kind, text, real):
-    assert E._real(kind, text) is real
+    assert P.real(kind, text) is real
+
+
+@pytest.mark.parametrize("kind, text, inside", [
+    ("card_number", "4111 1111 1111 1111 12", ["4111 1111 1111 1111"]),      # its expiry
+    ("card_number", "12 4111-1111-1111-1111", ["4111-1111-1111-1111"]),
+    ("card_number", "3782 822463 10005 27", ["3782 822463 10005"]),
+    ("card_number", "4111111111111111 123", ["4111111111111111"]),
+    ("card_number", "4111 1111 1111 1112 12", []),
+    ("card_number", "12 34 41 11 11 11 11 11 11", []),                 # not a card's groups
+    ("iban", "NL91ABNA0417164300 from", ["NL91ABNA0417164300"]),
+    ("iban", "GB29 NWBK 6016 1331 9268 19 paid", ["GB29 NWBK 6016 1331 9268 19"]),
+    ("iban", "GB28 NWBK 6016 1331 9268 19 paid", []),
+    ("phone", "0161 496 0000 0161 496 0001", ["0161 496 0000", "0161 496 0001"]),
+    ("phone", "01-02-2026 0161 496 0000", ["0161 496 0000"]),
+    ("phone", "01-02-2026 03-04-2026", []), ("phone", "01.02.2026 150.00", []),
+    ("phone", "2024 1234 5678 9012 3456", []),
+    ("card_number", "2024 4111 1111 1111 1111 1250", ["4111 1111 1111 1111"]),
+    ("card_number", "4 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1", ["4 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1"]),
+    ("card_number", "123456 12345 12345", []),
+    ("iban", "AB12 CDEF GHIJ KLMN OPQR STUV GB29 NWBK 6016 1331 9268 19 paid",
+     ["GB29 NWBK 6016 1331 9268 19"]),
+    ("phone", "24 07700 900123", ["07700 900123"]),
+    ("phone", "12.50 0161 496 0000", ["0161 496 0000"]),
+    ("phone", "234.00 0161 496 0000 1009.50", ["0161 496 0000"]),
+    ("phone", "555-123-4567 100.00", ["555-123-4567"]),
+    ("phone", "555-123-4567 555-987-6543", ["555-123-4567", "555-987-6543"]),
+    ("phone", "+44 161 496 0000 100.00", ["+44 161 496 0000"]),
+    ("phone", "+44 (0)161 496 0000 12", ["+44 (0)161 496 0000"]),
+    ("phone", "+44 0161 496 0000 12", ["+44 0161 496 0000"]),
+    ("phone", "(555) 123-4567 555-123-4567", ["(555) 123-4567 555-123-4567"]),
+    ("phone", "+1 555 123 4567 20.00", ["+1 555 123 4567"]),
+    ("phone", "+33 1 23 45 67 89", ["+33 1 23 45 67 89"]),
+    ("phone", "01-55-1234-5678", ["01-55-1234-5678"]),
+    ("phone", "01.55.1234.5678", ["01.55.1234.5678"]),
+    ("phone", "01-12-2034-5678", ["01-12-2034-5678"]),
+    ("phone", "2024-01-15 0161 496 0000", ["0161 496 0000"]),
+    ("phone", "2024-01-15 100.00 20.00", []),
+    ("phone", "12.05 0161 496 0000", ["0161 496 0000"]),
+    ("phone", "0151 12 34 56 78 100.00", ["0151 12 34 56 78"]),
+    ("phone", "012345 123.45 89.10", []), ("phone", "120 340 1500 1600", []),
+    ("phone", "0161 496 0000 \u0663", ["0161 496 0000"]),
+    ("card_number", "4111 1111 1111 1111 \u0663", ["4111 1111 1111 1111"]),
+    ("card_number", "411111 1111111111", ["411111 1111111111"]),
+    ("card_number", "4111 11111111 1111", ["4111 11111111 1111"]),
+    ("card_number", "25 4 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1", ["4 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1"]),
+    ("iban", "GB29 NWBK 6016 1331 9268 19 \u017f", ["GB29 NWBK 6016 1331 9268 19"]),
+    ("email", "a@b.co", ["a@b.co"]), ("us_ssn", "000-12-3456", []),
+])
+def test_what_stands_next_to_a_number_doesnt_hide_it(kind, text, inside):
+    assert [text[a:b] for a, b in P.spans(kind, text)] == inside
+
+
+def test_a_card_is_found_beside_its_expiry_date(tmp_path, settings):
+    path = _pdf(tmp_path / "card.pdf", ["Visa 4111 1111 1111 1111 12/27 123"])
+    assert _texts(E.detect(path, settings)) == [("card_number", "4111 1111 1111 1111")]
+
+
+CARDS = ["4111 1111 1111 1111", "5500-0000-0000-0004", "3782 822463 10005",
+         "4111111111111111"]
+PHONES = ["0161 496 0000", "07700 900123", "555-123-4567", "(555) 123-4567",
+          "+44 161 496 0000", "+1 555 123 4567", "020 7946 0958"]
+
+
+@pytest.mark.parametrize("kind, numbers", [("card_number", CARDS), ("phone", PHONES)])
+def test_a_number_is_found_whatever_stands_beside_it_on_its_line(kind, numbers):
+    rng = random.Random(7)
+    beside = [lambda: f"{rng.randint(1, 28):02}/{rng.randint(1, 12):02}/20{rng.randint(10, 29)}",
+              lambda: f"{rng.randint(1, 28):02}-{rng.randint(1, 12):02}-20{rng.randint(10, 29)}",
+              lambda: f"20{rng.randint(10, 29)}-{rng.randint(1, 12):02}-{rng.randint(1, 28):02}",
+              lambda: f"{rng.uniform(0, 9999):,.2f}", lambda: str(rng.randint(0, 99999999)),
+              lambda: f"{rng.randint(1, 12):02}/{rng.randint(20, 40)}",
+              lambda: rng.choice(numbers), lambda: "Ref", lambda: ""]
+    pattern = re.compile(P.PATTERN_OF[kind])
+    for _ in range(4000):
+        number = rng.choice(numbers)
+        before, after = rng.choice(beside)(), rng.choice(beside)()
+        line = f"{before} {number} {after}".strip()
+        start = len(f"{before} ".lstrip())
+        taken = set()
+        for m in pattern.finditer(line):
+            for a, b in P.spans(kind, m.group()):
+                taken.update(range(m.start() + a, m.start() + b))
+        digits = {i for i in range(start, start + len(number)) if line[i].isdigit()}
+        assert digits <= taken, line
+
+
+def test_few_amounts_and_references_are_taken_for_card_numbers():
+    rng, taken = random.Random(7), 0
+    pattern = re.compile(P.PATTERN_OF["card_number"])
+    for _ in range(2000):
+        line = (f"15/01/2024 ref {rng.randint(100000, 999999)} {rng.randint(10000, 99999)} "
+                f"{rng.randint(10000, 99999)}")
+        taken += any(P.spans("card_number", m.group()) for m in pattern.finditer(line))
+    assert taken == 0
+
+
+@pytest.mark.parametrize("text", ["1 " * 100_000, "0161 " * 40_000, "+(" * 80_000,
+                                  "AB12 " * 40_000, "01-02-2024 " * 20_000, "1" * 200_000,
+                                  "4111 1111 1111 1111 " * 10_000, "12" * 80_000 + "x"])
+def test_long_runs_of_numbers_dont_take_long(text):
+    started = time.monotonic()
+    for kind in ("card_number", "iban", "phone"):
+        for m in re.finditer(P.PATTERN_OF[kind], text):
+            P.spans(kind, m.group())
+    assert time.monotonic() - started < 10
+
+
+# --- redacting them all, without a review (redact_pdf's kinds) ----------------------------
+
+
+def test_a_statement_and_a_phone_bill_lose_every_number(tmp_path):
+    src = _pdf(tmp_path / "s.pdf", [
+        "15/01/2024 4111 1111 1111 1111 12.50", "2024-01-15 5500 0000 0000 0004 1,234.00",
+        "16/01/2024 0161 496 0000 1.20", "16/01/2024 555-123-4567 100.00", "a@example.com"])
+    with pikepdf.open(src, allow_overwriting_input=True) as pdf:
+        pdf.docinfo["/Subject"] = "Statement 15/01/2024 4111 1111 1111 1111"
+        pdf.docinfo["/Title"] = "D:20240101 card 4111 1111 1111 1111"
+        pdf.save(src)
+    r = S.redact_pdf(str(src), output_path=str(tmp_path / "o.pdf"),
+                     kinds=["card_number", "phone", "email"])
+    assert r["match_count"] == 5
+    left = _text(tmp_path / "o.pdf")
+    for gone in ("1111", "0004", "496", "4567", "example"):
+        assert gone not in left
+    for kept in ("15/01/2024", "12.50", "1,234.00", "1.20", "100.00"):
+        assert kept in left
+    with pikepdf.open(tmp_path / "o.pdf") as pdf:
+        assert "4111" not in str(pdf.docinfo["/Subject"]) + str(pdf.docinfo["/Title"])
+
+
+@pytest.mark.parametrize("line, gone", [
+    ("DOB 01/02/1980 4111 1111 1111 1111", "1111"), ("123-45-6789 4111 1111 1111 1111", "1111")])
+def test_an_item_beside_another_goes_too_and_the_page_stays_text(tmp_path, line, gone):
+    src = _pdf(tmp_path / "s.pdf", [line, "Kept words"])
+    r = S.redact_pdf(str(src), output_path=str(tmp_path / "o.pdf"), kinds=list(P.KINDS))
+    assert r["match_count"] == 2 and r["pages"][0]["method"] == "edited"
+    assert gone not in _text(tmp_path / "o.pdf") and "Kept words" in _text(tmp_path / "o.pdf")
+
+
+def _miss(monkeypatch, times):
+    """Have the first *times* searches miss the card number."""
+    from paperboy.engine import redact as R
+    real, calls = R._run_patterns, []
+
+    def search(patterns, texts, *rest):
+        calls.append(texts)
+        return [m for m in real(patterns, texts, *rest)
+                if len(calls) > times or "4111" not in texts[m[0]][m[2]:m[3]]]
+    monkeypatch.setattr(R, "_run_patterns", search)
+    return R
+
+
+def test_personal_data_found_only_after_redacting_is_redacted_too(tmp_path, monkeypatch):
+    _miss(monkeypatch, 2)              # on the pages, and in the rest of the file
+    src = _pdf(tmp_path / "s.pdf", ["a@example.com 4111 1111 1111 1111", "Kept words"])
+    r = S.redact_pdf(str(src), output_path=str(tmp_path / "o.pdf"),
+                     kinds=["email", "card_number"])
+    left = _text(tmp_path / "o.pdf")
+    assert "1111" not in left and "example" not in left and "Kept words" in left
+    assert r["pages"][0]["method"] == "edited"
+
+
+def test_uncovering_without_end_is_refused(tmp_path, monkeypatch):
+    R = _miss(monkeypatch, 2)
+    monkeypatch.setattr(R, "MAX_ROUNDS", 1)
+    src = _pdf(tmp_path / "s.pdf", ["a@example.com 4111 1111 1111 1111"])
+    with pytest.raises(S.ToolError, match="more is found beside it"):
+        S.redact_pdf(str(src), output_path=str(tmp_path / "o.pdf"),
+                     kinds=["email", "card_number"])
+    assert not (tmp_path / "o.pdf").exists()
+
+
+def test_a_pattern_that_always_finds_more_still_makes_a_picture(tmp_path):
+    src = _pdf(tmp_path / "s.pdf", ["one two three"])
+    r = S.redact_pdf(str(src), output_path=str(tmp_path / "o.pdf"), patterns=[r"\w+(?=\s*$)"])
+    assert r["match_count"] == 1 and r["pages"][0]["method"] == "rasterized"
+
+
+def test_personal_data_written_as_html_in_a_comment_goes(tmp_path):
+    src = _pdf(tmp_path / "s.pdf", ["a@example.com"])
+    with pikepdf.open(src, allow_overwriting_input=True) as pdf:
+        pdf.pages[0].obj.Annots = pdf.make_indirect(pikepdf.Array([pdf.make_indirect(
+            pikepdf.Dictionary(Type=pikepdf.Name.Annot, Subtype=pikepdf.Name.Text,
+                               Rect=[10, 10, 30, 30], Contents=pikepdf.String("hello"),
+                               RC=pikepdf.Stream(pdf, b"<p>bob&#64;example.com "
+                                                      b"0161 496 0000</p>")))]))
+        pdf.save(src)
+    r = S.redact_pdf(str(src), output_path=str(tmp_path / "o.pdf"), kinds=["email", "phone"])
+    assert "comments" in r["also_redacted_in"]
+    with pikepdf.open(tmp_path / "o.pdf") as pdf:
+        rc = pdf.pages[0].Annots[0].get("/RC")
+        assert rc is None or b"bob" not in rc.read_bytes()
+
+
+def _text(path):
+    return S.engine.extract_text(path, S.SETTINGS)["text"]
+
+
+def test_every_item_of_the_kinds_is_redacted_and_look_alikes_stay(doc):
+    res = S.redact_pdf(str(doc), kinds=["email", "card_number", "iban", "us_ssn", "phone",
+                                        "uk_ni_number", "date_of_birth"])
+    left = _text(S.Path(res["output"]))
+    for gone in ("jo.bloggs", "7946", "900123", "555-0132", "1111 1111 1111 1111", "NWBK",
+                 "123-45-6789", "AB 12", "12/03/1980", "July"):
+        assert gone not in left, gone
+    for kept in ("Jo Bloggs", "4111 1111 1111 1112", "000-12-3456", "2025-11-16",
+                 "01/02/2024", "1 234 567", "2024 1234 5678"):
+        assert kept in left, kept
+    listed = [(m["source"], m["text"]) for m in res["matches"]]
+    assert ("card_number", "***1111") in listed and ("email", "j***@e***.com") in listed
+    assert "jo.bloggs" not in str(res) and "4111" not in str(res)     # never in the chat
+
+
+def test_only_the_kinds_asked_for_go_with_the_words_given(doc):
+    res = S.redact_pdf(str(doc), texts=["Jo Bloggs"], kinds=["iban"], match_case=True)
+    left = _text(S.Path(res["output"]))
+    assert "Bloggs" not in left.replace("bloggs", "") and "NWBK" not in left
+    assert "jo.bloggs@example.com" in left
+    assert [m["text"] for m in res["matches"]] == ["Jo Bloggs", "***6819"]
+
+
+def test_copies_in_the_files_details_go_but_its_dates_stay(tmp_path):
+    path = _pdf(tmp_path / "a.pdf", ["Card: 4111 1111 1111 1111"])
+    date = "D:20261228163" + "647Z"
+    digits = date[2:16]
+    while not P.real("card_number", digits):           # a date that passes as a card number
+        digits = str(int(digits) + 1)
+    with pikepdf.open(path, allow_overwriting_input=True) as pdf:
+        pdf.docinfo["/CreationDate"] = f"D:{digits}Z"
+        pdf.docinfo["/Title"] = "Card 4111 1111 1111 1111, a.b@example.com"
+        pdf.save(path)
+    res = S.redact_pdf(str(path), kinds=["card_number"])
+    assert res["also_redacted_in"] == ["document info"]
+    with pikepdf.open(res["output"]) as pdf:
+        assert str(pdf.docinfo["/CreationDate"]) == f"D:{digits}Z"
+        assert str(pdf.docinfo["/Title"]) == "Card [redacted], a.b@example.com"
+
+
+def test_finding_none_of_the_kinds_says_so_and_writes_nothing(tmp_path):
+    path = _pdf(tmp_path / "a.pdf", ["Ref 4111 1111 1111 1112"])
+    with pytest.raises(S.ToolError, match="no personal data of the kinds asked for was found"):
+        S.redact_pdf(str(path), kinds=["card_number", "card_number"])
+    with pytest.raises(S.ToolError, match="texts and patterns weren't found"):
+        S.redact_pdf(str(path), kinds=["card_number"], texts=["Jo"])
+    assert [p.name for p in tmp_path.glob("*.pdf")] == ["a.pdf"]
+
+
+@pytest.mark.parametrize("kinds, message", [
+    ([], "non-empty list"), ("email", "non-empty list"), (["passport"], "Unknown kind")])
+def test_kinds_that_arent_are_refused(doc, tmp_path, settings, kinds, message):
+    with pytest.raises(PdfUserError, match=message):
+        S.engine.redact_pdf(doc, tmp_path / "out.pdf", settings, kinds=kinds)
+    assert not (tmp_path / "out.pdf").exists()
+
+
+def test_kinds_need_the_owner_password_when_copying_is_forbidden(doc, tmp_path):
+    locked = tmp_path / "locked.pdf"
+    with pikepdf.open(doc) as pdf:
+        pdf.save(locked, encryption=pikepdf.Encryption(
+            owner="own", user="", allow=pikepdf.Permissions(extract=False)))
+    with pytest.raises(S.ToolError, match="password"):
+        S.redact_pdf(str(locked), kinds=["email"])
+    assert S.redact_pdf(str(locked), kinds=["email"], password="own")["match_count"] == 1
+
+
+def test_a_batch_redacts_personal_data_and_says_where_there_was_none(tmp_path):
+    folder = tmp_path / "in"
+    folder.mkdir()
+    _pdf(folder / "a.pdf")
+    _pdf(folder / "b.pdf", ["Nothing private here"])
+    res = S.batch_process([{"tool": "redact_pdf", "args": {"kinds": ["email"]}}],
+                          folder=str(folder))
+    assert [f["status"] for f in res["files"]] == ["done", "no_matches"]
+    assert "jo.bloggs" not in _text(folder / "processed" / "a.pdf")
+    assert "jo.bloggs" not in str(res)
+    with pytest.raises(S.ToolError, match="kinds"):
+        S.batch_process([{"tool": "redact_pdf", "args": {"kinds": ["passport"]}}],
+                        folder=str(folder))
 
 
 @pytest.mark.parametrize("kind, text, shown", [
@@ -677,16 +957,16 @@ def test_a_name_inside_an_email_doesnt_hide_the_email(tmp_path, settings):
 
 
 def test_an_iban_holding_a_card_like_run_is_one_iban(tmp_path, settings):
-    assert E._real("card_number", "43 1188 6305 9319 2243")       # the run alone passes
+    assert P.real("card_number", "43 1188 6305 9319 2243")       # the run alone passes
     path = _pdf(tmp_path / "de.pdf", ["Pay to DE43 1188 6305 9319 2243 26 today"])
     assert _texts(E.detect(path, settings)) == [("iban", "DE43 1188 6305 9319 2243 26")]
 
 
 def test_look_alike_letters_are_not_numbers(tmp_path, settings):
     # "[a-z]" ignoring case takes the Kelvin sign: it must not reach the check digits.
-    assert not E._real("iban", "KZ12 3456 7890 1234 56")
-    assert not E._real("uk_ni_number", "AK 12 34 56 C")
-    assert E._real("email", "jörg@example.com")
+    assert not P.real("iban", "KZ12 3456 7890 1234 56")
+    assert not P.real("uk_ni_number", "AK 12 34 56 C")
+    assert P.real("email", "jörg@example.com")
     path = _pdf(tmp_path / "k.pdf", ["KZ12 3456 7890 1234 56"])
     assert E.detect(path, settings)["findings"] == []
 

@@ -829,7 +829,7 @@ def test_scrolling_through_the_pages_and_boxing_on_several(app, tmp_path):
     show(app, "redact_pdf")                                  # nothing to redact now
     drop(app, letter(tmp_path / "letter.pdf"))
     picture(app, 1)
-    assert "Give texts, patterns or areas" in run(app)
+    assert "Give texts, patterns, kinds or areas" in run(app)
 
 
 def test_the_keyboard_scrolls_the_pages(app, tmp_path):
@@ -936,7 +936,7 @@ def test_boxes_never_go_to_a_file_still_being_read(app, tmp_path):
     assert sent == []
     picture(app, 1)
     assert app.locator(".pageview .area").count() == 0
-    assert "Give texts, patterns or areas" in run(app)
+    assert "Give texts, patterns, kinds or areas" in run(app)
 
 
 def test_the_box_redacted_is_the_box_shown(browser, settings, tmp_path, monkeypatch):
@@ -1989,7 +1989,7 @@ def test_a_scanned_page_is_warned_about_whether_or_not_there_were_matches(app, t
     assert "Check 2 PDFs before sharing" in out
     assert app.locator(".status > div > .callout.warn").count() == 1
     done = row(app, "done").locator("[data-still-there]").inner_text()
-    assert done.startswith("Page 2 has no text to search (a scan?), so the words could still")
+    assert done.startswith("Page 2 has no text to search (a scan?), so what you asked to")
     assert "Make text searchable (OCR)" in done
     none = row(app, "no_matches").locator("[data-still-there]").inner_text()
     assert "9, 10 and 2 more have no text" in none
@@ -2385,6 +2385,26 @@ def test_every_starters_options_reach_its_form(app, starter):
     runners = server._step_runners()
     assert [server._step_args(1, s, runners) for s in wf["steps"]] == \
         [server._step_args(1, s, runners) for s in starter.steps]
+
+
+def test_a_workflow_redacts_the_kinds_of_personal_data_ticked(app, tmp_path):
+    folder = tmp_path / "in"
+    scan(folder / "a.pdf", "Write to jo@example.com or 0161 496 0000")
+    show(app, "batch_process")
+    app.api.picks.append(str(folder))
+    field(app, "folder").locator("button").click()
+    add_step(app, "redact_pdf")
+    app.check(".step [data-field=kinds] input[value=email]")
+    assert run(app).startswith("1 of 1 PDF done")
+    left = server.extract_text(str(folder / "processed" / "a.pdf"))["text"]
+    assert "jo@example.com" not in left and "0161 496 0000" in left
+    save_as(app, "Emails out")
+    open_saved(app)
+    card(app, "Emails out").locator("[data-open]").click()
+    app.wait_for_selector("[data-saved-notice]")
+    ticked = app.eval_on_selector_all(".step [data-field=kinds] input:checked",
+                                      "boxes => boxes.map((b) => b.value)")
+    assert ticked == ["email"]
 
 
 def test_saving_needs_steps_and_a_name(app):

@@ -477,6 +477,10 @@ SCREENS: tuple[Screen, ...] = (
             Field("texts", "lines", "Words or phrases", "One per line."),
             Field("patterns", "lines", "Patterns", "Regular expressions, one per line.",
                   advanced=True, placeholder="[\\w.+-]+@[\\w-]+\\.[\\w.]+"),
+            Field("kinds", "checks", "Personal data",
+                  "All that's found is removed without showing you each one. Names and "
+                  "addresses aren't recognised: add them as words. To check each item "
+                  "first, use Review personal data.", options=tuple(SENSITIVE)),
             pages(help="Where to look. Leave empty for every page."), *MATCH,
             choice("fill", "Cover with", [("black", "Black"), ("white", "White"),
                                           ("none", "Nothing")]),
@@ -723,6 +727,12 @@ STARTERS: tuple[Starter, ...] = (
             "doesn't redact what's on the pages.",
             ({"tool": "sanitize_pdf", "args": {"remove_comments": True}},
              {"tool": "optimize_pdf"})),
+    Starter("Remove personal data", "Redacts the email addresses, phone and card numbers, "
+            "IBANs, social security and National Insurance numbers and dates of birth it "
+            "finds, then takes out hidden data. Names and addresses aren't recognised: add "
+            "them to step 1 as words, and check the copies before sharing.",
+            ({"tool": "redact_pdf", "args": {"kinds": [k for k, _ in SENSITIVE]}},
+             {"tool": "sanitize_pdf", "args": {"remove_comments": True}})),
     Starter("Lock a filled-in form", "Fixes a form's answers into its pages, so nobody can "
             "change them, and takes out hidden data and comments. Boxes for signing in an app "
             "go too, so use it once a form is signed off, not before.",
