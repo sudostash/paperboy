@@ -240,8 +240,10 @@ left watching its folder.
   hasn't changed for 6 seconds and has its end, so one still being copied isn't read half
   written; one that stays unfinished is named on the card. It does what **Run now** does: only PDFs the workflow hasn't done, and never over
   a file that's already there; one that fails is tried again only when it changes. The first
-  look runs whatever is waiting in the folder. It's off until you turn it on, works only
-  while Paperboy is open, and is off again when you next open it. A workflow that replaces
+  look runs whatever is waiting in the folder. It's off until you turn it on, and works only
+  while Paperboy is open. Once on, it stays on until you click **Stop watching**: when you
+  next open Paperboy it carries on, starting with the PDFs added while it was closed. With
+  two copies of Paperboy open, only one of them watches a folder. A workflow that replaces
   files, needs a password typed or uses a picture can't be watched, nor can two whose results
   would go round between their folders without end.
 - **Review personal data:** drop a PDF (a bank statement, say) and click **Find personal

@@ -276,6 +276,7 @@ def files(api, workflow) -> dict[str, str]:
 
 def test_a_pdf_added_to_the_folder_is_run_into_the_workflows_own_folder(api, folder):
     wf = kept(api, folder)
+    api._resume_watching()
     assert api.watching() == {}                                  # never on by itself
     assert api.watch_workflow(wf, True)["watching"][wf]["watching"] is True
     _make_pdf(folder / "jan.pdf", 1)
@@ -510,3 +511,112 @@ def test_an_unused_processed_that_leads_out_doesnt_matter(settings, monkeypatch,
     wf = kept(api, inside, output_dir=str(inside / "res"))
     assert "watching" in api.watch_workflow(wf, True)
     api.watch_workflow(wf, False)
+
+
+# --- staying on when the app is closed and opened again ---------------------------------------
+
+
+@pytest.fixture
+def opened(api, settings, tmp_path):
+    """Open the app again, or another copy of it (with the first still open)."""
+    copies = []
+
+    def another(closing=None):
+        if closing is not None:                  # as the system does when it closes
+            for i in list(closing.watching()):
+                closing._watcher.stop(i)
+            until(lambda: closing._watcher._thread is None)
+            closing._saved.let_go()
+        copy = A.Api(settings, workflows=tmp_path / "kept")
+        copies.append(copy)
+        copy._resume_watching()
+        return copy
+    yield another
+    for copy in copies:
+        for i in list(copy.watching()):
+            copy.watch_workflow(i, False)
+        until(lambda copy=copy: copy._watcher._thread is None)
+
+
+def test_it_carries_on_when_the_app_opens_again(api, folder, opened):
+    wf = kept(api, folder)
+    api.watch_workflow(wf, True)
+    _make_pdf(folder / "jan.pdf", 1)
+    until(lambda: files(api, wf) == {"jan.pdf": "done"})
+    again = opened(closing=api)
+    _make_pdf(folder / "feb.pdf", 1)                             # and only what's new
+    until(lambda: files(again, wf) == {"feb.pdf": "done"})
+
+
+def test_turned_off_it_stays_off(api, folder, opened):
+    wf = kept(api, folder)
+    api.watch_workflow(wf, True)
+    api.watch_workflow(wf, False)
+    assert opened(closing=api).watching() == {}
+
+
+def test_a_deleted_workflow_leaves_nothing_to_watch(api, folder, opened):
+    wf = kept(api, folder)
+    api.watch_workflow(wf, True)
+    api.delete_workflow(wf)
+    assert list(api._saved.directory.iterdir()) == []
+    assert opened(closing=api).watching() == {}
+
+
+def test_one_that_couldnt_be_watched_isnt_when_the_app_opens(api, folder, opened):
+    wf = kept(api, folder)
+    folder.rmdir()
+    assert "error" in api.watch_workflow(wf, True)
+    folder.mkdir()
+    assert opened(closing=api).watching() == {}
+
+
+def test_a_folder_missing_as_the_app_opens_is_watched_once_its_there(api, folder, opened):
+    wf = kept(api, folder)
+    api.watch_workflow(wf, True)
+    folder.rename(folder.with_name("away"))                      # a disk not connected
+    again = opened(closing=api)
+    until(lambda: "Not a folder" in (again.watching()[wf]["error"] or ""))
+    assert again.watching()[wf]["watching"] is True
+    folder.mkdir()
+    _make_pdf(folder / "jan.pdf", 1)
+    until(lambda: files(again, wf) == {"jan.pdf": "done"})
+
+
+def test_one_that_ended_by_itself_says_why_and_isnt_resumed(api, folder, opened):
+    wf = kept(api, folder)
+    api.watch_workflow(wf, True)
+    api.save_workflow("Numbered", STEPS, {"folder": str(folder), "overwrite": True}, replace=wf)
+    until(lambda: not api.watching()[wf]["watching"])
+    assert "Replace files" in api.watching()[wf]["error"]
+    until(lambda: api._saved.watched() == [])
+    assert opened(closing=api).watching() == {}
+
+
+@pytest.mark.skipif(os.name != "posix", reason="locks")
+def test_only_one_open_copy_watches_and_the_other_takes_over(api, folder, opened):
+    wf = kept(api, folder)
+    api.watch_workflow(wf, True)
+    other = opened()
+    until(lambda: "Another open copy" in (other.watching()[wf]["error"] or ""))
+    _make_pdf(folder / "jan.pdf", 1)
+    until(lambda: files(api, wf) == {"jan.pdf": "done"})
+    assert files(other, wf) == {}
+    third = opened()
+    third._watcher.stop(wf)
+    assert "Another open copy" in third.watch_workflow(wf, True)["error"]
+    assert api._saved.watched() == [wf] and api.watching()[wf]["watching"]     # not undone
+    api._watcher.stop(wf)
+    api._saved.let_go()                                          # the first closes
+    _make_pdf(folder / "feb.pdf", 1)
+    until(lambda: files(other, wf) == {"feb.pdf": "done"})
+
+
+@pytest.mark.skipif(os.name != "posix", reason="locks")
+def test_turned_off_in_one_copy_its_off_in_the_other(api, folder, opened):
+    wf = kept(api, folder)
+    api.watch_workflow(wf, True)
+    opened().watch_workflow(wf, False)
+    until(lambda: not api.watching()[wf]["watching"])
+    assert "another open copy" in api.watching()[wf]["error"]
+    assert api._saved.watched() == []

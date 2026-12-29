@@ -7,10 +7,15 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Watch folder** stays on when Paperboy is closed and opened again, until you click **Stop
+  watching**: it starts with the PDFs added while Paperboy was closed. A folder that can't be
+  read when Paperboy opens (on a disk that isn't connected, say) is said on the card and
+  looked at again. With two copies of Paperboy open, one watches a folder and the other says
+  so, taking over when the first closes. Kept as an empty file beside the saved workflow.
 - **Watch folder**, for saved workflows in the app: PDFs added to the workflow's folder are
   run through it on their own, once they've been left alone for 6 seconds and are complete,
   and listed on its card. It is
-  off until you turn it on, and ends when Paperboy closes. It does what **Run now** does:
+  off until you turn it on. It does what **Run now** does:
   only PDFs the workflow hasn't done, never over a file already there. One that fails is
   tried again only when it changes. Not offered for a workflow that needs a password typed
   or uses a picture, or that replaces files. New `Api.watch_workflow` and `Api.watching`.

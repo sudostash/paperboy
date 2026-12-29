@@ -1893,7 +1893,7 @@
       const count = (s) => files.filter((f) => f.status === s).length;
       const said = !on ? null : w.running ? "Watching: running on a new PDF…"
         : files.length ? `Watching: ${count("done")} of ${files.length} new ${files.length === 1 ? "PDF" : "PDFs"} done`
-        : "Watching: PDFs you add to the folder are run on their own, while Paperboy is open.";
+        : "Watching: PDFs you add to the folder are run on their own while Paperboy is open, now and each time you open it.";
       status.replaceChildren(...[
         said ? h("div", { class: "watching", text: said }) : null,
         w && w.error ? h("div", { class: "bad", text: w.error }) : null,
@@ -2462,6 +2462,7 @@
     });
     watchDrags();
     welcome();
+    keepWatching(await api.watching().catch(() => null));   // those on when it was last open
     lookForUpdate();
   }
 

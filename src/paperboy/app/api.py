@@ -15,7 +15,8 @@ still holds.)
 A workflow the user saves is kept on this computer (saved.py): its steps and options,
 never a password. What comes back from disk is checked again, since a file there may
 have been edited by anything. While the app is open it can watch a saved workflow's
-folder and run it on the PDFs added there (watch.py), if the user turns that on.
+folder and run it on the PDFs added there (watch.py), if the user turns that on; it stays
+on when the app is closed and opened again.
 
 Review personal data works as the MCP server's review page does: Python finds the data
 and keeps what it found; the page says only which of those items to redact, and the
@@ -152,7 +153,8 @@ class Api:
         self._trial: tempfile.TemporaryDirectory | None = None   # what "Try it" last made
         self._stop = threading.Event()        # set to stop the running workflow
         self._saved = saved.Store(workflows or saved.default_dir())   # saved workflows
-        self._watcher = watch.Watcher(self._waiting, self._run_watched, _whole)
+        self._watcher = watch.Watcher(self._waiting, self._run_watched, _whole,
+                                      ended=self._saved.unwatch)
         self._watch_running: str | None = None      # the watched workflow running now, if any
 
     # --- set up by the window -------------------------------------------------------
@@ -607,12 +609,20 @@ class Api:
     @_own_page
     def watch_workflow(self, workflow_id: str, on: bool) -> dict:
         """Watch a saved workflow's folder, running it on each PDF added there, or stop.
+        It stays on, whenever the app is open, until it's stopped.
         {"watching": what watching() says} or {"error": why it can't be}."""
         if not on:
             self._watch_no_more(workflow_id)
             return {"watching": self._watcher.state()}
         try:
-            self._watcher.start(workflow_id)
+            self._saved.get(workflow_id)
+            self._saved.watch(workflow_id)       # or another copy of the app has it
+            try:
+                self._watcher.start(workflow_id)
+            except BaseException:
+                if not self._watcher.on(workflow_id):
+                    self._saved.unwatch(workflow_id)
+                raise
         except (PdfUserError, _server().ToolError) as exc:
             return {"error": _in_app_words(str(exc))}
         return {"watching": self._watcher.state()}
@@ -622,10 +632,19 @@ class Api:
         """The workflows whose folders are watched (see watch.Watcher.state)."""
         return self._watcher.state()
 
+    def _resume_watching(self) -> None:
+        """Watch again the folders that were watched when the app was last open."""
+        for workflow_id in self._saved.watched():
+            self._watcher.resume(workflow_id)
+
     def _watch_no_more(self, workflow_id: str) -> None:
         if not isinstance(workflow_id, str):
             return
         self._watcher.stop(workflow_id)          # no run of it starts now
+        try:
+            self._saved.unwatch(workflow_id)     # nor when the app next opens
+        except PdfUserError:                     # it isn't an id
+            return
         with self._lock:
             if self._watch_running == workflow_id:
                 self._stop.set()                 # the one going ends after its step
@@ -653,6 +672,8 @@ class Api:
         time of change."""
         from ..paths import resolve
         server, wf = _server(), self._watched(workflow_id)
+        if not self._saved.still_watched(workflow_id):
+            raise watch.Unwatchable("Watching was turned off in another open copy of Paperboy")
         options = wf["options"]
         folder = resolve(options["folder"], self._settings)
         listing = server._LIST_ROOT.set(folder)

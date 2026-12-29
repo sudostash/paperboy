@@ -623,3 +623,83 @@ def test_a_record_that_cannot_be_removed_does_not_stop_the_delete(store, monkeyp
     (store.directory / f"{wf}.done").mkdir()                   # unlink fails on a folder
     store.delete(wf)
     assert store.list() == ([], 0)
+
+
+# --- whether its folder is watched ------------------------------------------------------------
+
+
+def test_a_watch_is_kept_until_its_turned_off(store):
+    wf = store.save("Month end", STEPS)["id"]
+    assert store.watched() == [] and store.still_watched(wf) is False
+    store.watch(wf)
+    store.watch(wf)                                            # again: nothing changes
+    assert store.watched() == [wf] and store.still_watched(wf) is True
+    kept = store.directory / f"{wf}.watch"
+    assert kept.read_bytes() == b""
+    assert os.name != "posix" or kept.stat().st_mode & 0o777 == 0o600
+    assert store.list()[1] == 0                                # not taken for a workflow
+    store.unwatch(wf)
+    store.unwatch(wf)
+    assert store.watched() == [] and store.still_watched(wf) is False and not kept.exists()
+
+
+def test_only_a_plain_file_beside_a_saved_workflow_is_a_watch(store, tmp_path):
+    wf = store.save("Month end", STEPS)["id"]
+    put(store, "b" * 32 + ".watch", "")                        # no such workflow
+    (store.directory / f"{wf}.watch").mkdir()
+    assert store.watched() == []
+    with pytest.raises(PdfUserError, match="couldn't save"):
+        store.watch(wf)
+    with pytest.raises(PdfUserError, match="couldn't read"):
+        store.still_watched(wf)
+    store.unwatch(wf)                                          # can't be deleted: no crash
+    for bad in ("../theirs", None):
+        with pytest.raises(PdfUserError):
+            store.watch(bad)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="links")
+def test_a_link_isnt_followed_for_a_watch(store, tmp_path):
+    wf = store.save("Month end", STEPS)["id"]
+    (store.directory / f"{wf}.watch").symlink_to(tmp_path / "theirs")
+    assert store.watched() == []
+    with pytest.raises(PdfUserError):
+        store.watch(wf)
+    assert not (tmp_path / "theirs").exists()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="locks")
+def test_one_copy_at_a_time_holds_a_watch(store):
+    wf = store.save("Month end", STEPS)["id"]
+    other = S.Store(store.directory)
+    store.watch(wf)
+    for take in (other.watch, other.still_watched):
+        with pytest.raises(PdfUserError, match="Another open copy"):
+            take(wf)
+    store.let_go()
+    assert other.still_watched(wf) is True
+    other.unwatch(wf)
+    other.watch(wf)                                            # a new file, not the old one
+    with pytest.raises(PdfUserError, match="Another open copy"):
+        store.still_watched(wf)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="locks")
+def test_a_watch_turned_off_as_its_taken_isnt_held(store, monkeypatch):
+    wf = store.save("Month end", STEPS)["id"]
+    path = store.directory / f"{wf}.watch"
+    flock = S.fcntl.flock
+    monkeypatch.setattr(S.fcntl, "flock", lambda *a: (flock(*a), path.unlink()))
+    with pytest.raises(PdfUserError, match="couldn't save"):
+        store.watch(wf)
+    path.touch()
+    assert store.still_watched(wf) is False and not store._held
+
+
+def test_without_locks_a_watch_is_still_kept(store, monkeypatch):
+    monkeypatch.setattr(S, "fcntl", None)                  # Windows
+    wf = store.save("Month end", STEPS)["id"]
+    store.watch(wf)
+    assert S.Store(store.directory).still_watched(wf) is True and not store._held
+    store.unwatch(wf)
+    assert store.still_watched(wf) is False
