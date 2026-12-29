@@ -162,6 +162,10 @@ ends a long run after the step it's on and keeps what's done. When a step redact
 Look out for the warning about pages with no text: those are usually scans, and the words
 could still be on them.
 
+Not sure where to start? **My workflows** has ready-made ones, such as **Prepare to share**
+(hidden data and comments out, then smaller) and **Small enough to email**. Click **Use**,
+choose your PDFs, and change any step you like before running it.
+
 If you'll do it again next month, name it first: type a name under the steps and click
 **Save workflow**. It's kept under **My workflows**, in the menu under Workflows, and its
 results go in a folder of its own inside `processed` (`processed/Month end`), so another

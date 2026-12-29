@@ -288,6 +288,8 @@ def play(page, folder: Path, pause: float) -> None:
     film.click(".save-status .link")
     film.point(".workflow-card")
     film.wait(1.5)
+    film.point("[data-starter='Prepare to share']")           # and some to start from
+    film.wait(2.5)
     film.click("[data-run]")
     page.wait_for_selector(".status .callout", timeout=60_000)
     page.evaluate("document.getElementById('main').scrollTo(0, 0)")   # it opened as saved
