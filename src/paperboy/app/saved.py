@@ -16,6 +16,9 @@ its PDFs), so that no two workflows write to the same files. It comes from the n
 workflow is first saved under, made safe as a folder's name, and stays when the workflow
 is renamed: earlier results are still its own, and never another's.
 
+Beside a workflow's file is a record of what it has done (see done.py), so that running
+it again runs only what's new. Deleting the workflow deletes it.
+
 Saves are one at a time within one app (a lock); two apps open on one folder at once
 could each save a workflow of the same name, shown twice, never a half-written file.
 """
@@ -42,10 +45,13 @@ MAX_NAME = 80              # characters in a name
 MAX_STEPS = 20             # as batch_process
 MAX_BYTES = 256 * 1024     # one file's size
 MAX_TEXT = 4096            # characters in a folder's path
+MAX_DONE = 10_000          # results remembered for one workflow (the latest)
+MAX_DONE_BYTES = 4 * 1024 * 1024
 MAX_FOLDER_BYTES = 200     # a results folder's name (systems allow 255)
 MAX_SCANNED = 5000         # directory entries looked at when listing
 ENV = "PAPERBOY_WORKFLOWS_DIR"   # puts them somewhere else (and keeps tests out of $HOME)
 _ID = re.compile(r"[0-9a-f]{32}")
+_DIGEST = _ID              # done.digest's, which are as long
 _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 # What some system doesn't allow in a folder's name, and names Windows keeps for itself.
 _NOT_IN_FOLDER = re.compile(r'[\\/:*?"<>|]')
@@ -189,6 +195,41 @@ def check(record) -> dict:
             "results": results}
 
 
+def _read_plain(path: Path, limit: int) -> bytes:
+    """A plain file's bytes, at most *limit* (PdfUserError if it has more, or isn't one;
+    OSError if it can't be read). It is opened without following a link and without
+    waiting (a pipe put there would otherwise hold everything up), and it is what was
+    opened that is checked to be a plain file, not what the name was a moment before."""
+    if not _NOFOLLOW and path.is_symlink():   # no O_NOFOLLOW here (Windows)
+        raise PdfUserError("It isn't a plain file")
+    fd = os.open(path, os.O_RDONLY | _NOFOLLOW | getattr(os, "O_NONBLOCK", 0)
+                 | getattr(os, "O_BINARY", 0))
+    with os.fdopen(fd, "rb") as f:
+        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+            raise PdfUserError("It isn't a plain file")
+        raw = f.read(limit + 1)
+    if len(raw) > limit:
+        raise PdfUserError("It is too big to be a workflow")
+    return raw
+
+
+def _is_mark(value) -> bool:
+    return (isinstance(value, list) and len(value) == 2
+            and all(isinstance(n, int) and not isinstance(n, bool) for n in value))
+
+
+def _done(entries) -> dict[str, dict]:
+    """What a workflow did, as read from disk: the entries that are right."""
+    if not isinstance(entries, dict):
+        return {}
+    return {key: {k: e[k] for k in ("pdf", "source", "result", "steps")}
+            for key, e in entries.items()
+            if _DIGEST.fullmatch(key) and isinstance(e, dict)
+            and _is_mark(e.get("source")) and _is_mark(e.get("result"))
+            and all(isinstance(e.get(k), str) and _DIGEST.fullmatch(e[k])
+                    for k in ("pdf", "steps"))}
+
+
 class Store:
     """The saved workflows in one folder (made when the first is saved)."""
 
@@ -202,22 +243,9 @@ class Store:
         return self.directory / f"{workflow_id}.json"
 
     def _read(self, path: Path) -> dict:
-        """One file: checked, or a PdfUserError (and never more than MAX_BYTES read).
-        It is opened without following a link and without waiting (a pipe put there
-        would otherwise hold everything up), and it is what was opened that is checked
-        to be a plain file, not what the name was a moment before."""
+        """One file: checked, or a PdfUserError (see _read_plain)."""
         try:
-            if not _NOFOLLOW and path.is_symlink():   # no O_NOFOLLOW here (Windows)
-                raise PdfUserError("It isn't a plain file")
-            fd = os.open(path, os.O_RDONLY | _NOFOLLOW | getattr(os, "O_NONBLOCK", 0)
-                         | getattr(os, "O_BINARY", 0))
-            with os.fdopen(fd, "rb") as f:
-                if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
-                    raise PdfUserError("It isn't a plain file")
-                raw = f.read(MAX_BYTES + 1)
-            if len(raw) > MAX_BYTES:
-                raise PdfUserError("It is too big to be a workflow")
-            record = check(json.loads(raw.decode("utf-8")))
+            record = check(json.loads(_read_plain(path, MAX_BYTES).decode("utf-8")))
         except PdfUserError:
             raise
         except (OSError, ValueError, RecursionError):   # unreadable, not UTF-8, not JSON
@@ -341,6 +369,37 @@ class Store:
                 raise PdfUserError("That workflow isn't saved any more") from None
             except OSError:
                 raise PdfUserError("Paperboy couldn't delete it") from None
+            try:
+                self._done_path(workflow_id).unlink(missing_ok=True)
+            except OSError:           # it names nothing, and no other workflow reads it
+                pass
+
+    # --- what a workflow has done -----------------------------------------------------
+
+    def _done_path(self, workflow_id) -> Path:
+        """Beside the workflow's file, and not named as one."""
+        return self._path(workflow_id).with_suffix(".done")
+
+    def done(self, workflow_id) -> dict[str, dict]:
+        """What a workflow has done (see done.Run): {} if nothing, or it can't be read."""
+        try:
+            raw = _read_plain(self._done_path(workflow_id), MAX_DONE_BYTES)
+            return _done(json.loads(raw.decode("utf-8")))
+        except (PdfUserError, OSError, ValueError, RecursionError):
+            return {}
+
+    def note_done(self, workflow_id, new: dict[str, dict]) -> None:
+        """Add to what a workflow has done; the oldest are forgotten past MAX_DONE. One
+        deleted while it ran keeps nothing."""
+        path = self._done_path(workflow_id)
+        with self._lock:
+            if not self._path(workflow_id).exists():
+                return
+            kept = self.done(workflow_id)
+            for key in new:           # done again: now among the latest
+                kept.pop(key, None)
+            entries = list({**kept, **new}.items())[-MAX_DONE:]
+            self._write(path, json.dumps(dict(entries)).encode())
 
 
 __all__ = ["ENV", "FORMAT", "MAX_BYTES", "MAX_NAME", "MAX_SAVED", "MAX_STEPS", "OPTIONS",

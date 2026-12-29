@@ -201,9 +201,12 @@ list.
   in the builder to change (**Save changes** keeps the changes, **Save as new** keeps
   another), and **Delete** asks first. A workflow keeps its steps and their options, the
   folder (and whether to include its subfolders), where results go, *Stop at the first
-  PDF that fails* and *Replace files that already exist*; tick that last one for a
-  workflow you'll run again on the same folder, or its second run stops because the
-  first run's results are there. It **never keeps a password**: the one Add a password
+  PDF that fails* and *Replace files that already exist*. Run again on the same folder,
+  it runs **only the PDFs it hasn't done**: keep adding to the folder and click **Run
+  now**. The rest are listed as already done, or, if the PDF or the workflow's steps have
+  changed since, as not run again; tick *Replace files that already exist* to run every
+  PDF again. (A new password alone doesn't count as a change, since passwords aren't
+  kept.) It **never keeps a password**: the one Add a password
   sets is typed again each time (the list says which workflows need it, and those open
   in the builder rather than run from the list), and PDFs you picked one by one aren't
   kept. A workflow is a small JSON file in Paperboy's own data folder (`~/Library/

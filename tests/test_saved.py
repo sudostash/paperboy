@@ -549,3 +549,73 @@ def test_one_workflow_is_read_by_its_id(store):
     for bad in ("../x", None, 5):
         with pytest.raises(PdfUserError, match="isn't a saved workflow"):
             store.get(bad)
+
+
+# --- what a workflow has done ---------------------------------------------------------------
+
+KEY = "c" * 32
+ENTRY = {"pdf": "b" * 32, "source": [10, 20], "result": [30, 40], "steps": "d" * 32}
+
+
+def test_what_a_workflow_did_is_kept_beside_it_and_goes_with_it(store):
+    wf = store.save("One", STEPS)
+    assert store.done(wf["id"]) == {}
+    store.note_done(wf["id"], {KEY: ENTRY})
+    store.note_done(wf["id"], {"e" * 32: ENTRY})
+    assert store.done(wf["id"]) == {KEY: ENTRY, "e" * 32: ENTRY}
+    records, unread = store.list()
+    assert len(records) == 1 and unread == 0                    # it isn't taken for a workflow
+    store.delete(wf["id"])
+    assert list(store.directory.iterdir()) == []
+
+
+def test_a_workflow_deleted_while_it_ran_leaves_nothing_behind(store):
+    wf = store.save("One", STEPS)
+    store.delete(wf["id"])
+    store.note_done(wf["id"], {KEY: ENTRY})
+    assert list(store.directory.iterdir()) == []
+
+
+def test_only_the_latest_results_are_remembered(store, monkeypatch):
+    monkeypatch.setattr(S, "MAX_DONE", 2)
+    wf = store.save("One", STEPS)["id"]
+    a, b, c = "a" * 32, "b" * 32, "c" * 32
+    store.note_done(wf, {a: ENTRY, b: ENTRY})
+    store.note_done(wf, {a: ENTRY})                             # done again: the latest
+    store.note_done(wf, {c: ENTRY})
+    assert set(store.done(wf)) == {a, c}
+
+
+@pytest.mark.parametrize("content", [
+    b"not json", b"\xff\xfe", b"[]", b"5", b"[" * 100_000,
+    {KEY: 5}, {"../x": ENTRY}, {KEY: {**ENTRY, "source": None}},
+    {KEY: {**ENTRY, "result": [1]}}, {KEY: {**ENTRY, "result": [1, True]}},
+    {KEY: {**ENTRY, "steps": "short"}}, {KEY: {**ENTRY, "steps": 5}},
+    {KEY: {**ENTRY, "pdf": "../x"}}, {KEY: {k: v for k, v in ENTRY.items() if k != "pdf"}},
+])
+def test_a_record_of_what_was_done_that_isnt_right_counts_as_nothing(store, content):
+    put(store, "a" * 32 + ".done", content)
+    assert store.done("a" * 32) == {}
+
+
+def test_a_record_too_big_is_not_read(store, monkeypatch):
+    monkeypatch.setattr(S, "MAX_DONE_BYTES", 20)
+    put(store, "a" * 32 + ".done", {KEY: ENTRY})
+    assert store.done("a" * 32) == {}
+
+
+@pytest.mark.skipif(os.name != "posix", reason="links")
+def test_a_link_in_the_records_place_is_not_followed(store, tmp_path):
+    (tmp_path / "theirs").write_text(json.dumps({KEY: ENTRY}))
+    store.directory.mkdir(parents=True)
+    (store.directory / ("a" * 32 + ".done")).symlink_to(tmp_path / "theirs")
+    assert store.done("a" * 32) == {}
+    with pytest.raises(PdfUserError):
+        store.done("../theirs") or store.note_done("../theirs", {})
+
+
+def test_a_record_that_cannot_be_removed_does_not_stop_the_delete(store, monkeypatch):
+    wf = store.save("One", STEPS)["id"]
+    (store.directory / f"{wf}.done").mkdir()                   # unlink fails on a folder
+    store.delete(wf)
+    assert store.list() == ([], 0)

@@ -396,6 +396,9 @@ _LIST_ROOT: ContextVar[Path | None] = ContextVar("paperboy_list_root", default=N
 # given: the app gives each saved workflow its own.
 _BATCH_OWN_FOLDER: ContextVar[str | None] = ContextVar("paperboy_batch_own_folder",
                                                        default=None)
+# Called with each PDF of a batch and where its result would go: true leaves it out. The
+# app sets it, for a saved workflow to run only what it hasn't done.
+_BATCH_LEAVE_OUT: ContextVar = ContextVar("paperboy_batch_leave_out", default=None)
 
 
 def _report(ctx, done: int, total: int, message: str) -> None:
@@ -2419,15 +2422,19 @@ def _batch_jobs(folder, input_paths, recursive: bool, output_dir, replace: bool
             raise PdfUserError(f"No PDFs to process in {base}"
                                + ("" if recursive else " (recursive=true includes its "
                                   "subfolders)"))
-        if len(files) > BATCH_MAX_FILES:
-            raise PdfUserError(f"{base} has {len(files)} PDFs; a batch can process at most "
-                               f"{BATCH_MAX_FILES}. Choose a smaller folder, or pass "
-                               "input_paths")
+    # Resolved, so a link at an output's place can't redirect it.
+    planned = [(f, resolve(str(dest / f.relative_to(base)), SETTINGS)) for f in files]
+    leave_out = _BATCH_LEAVE_OUT.get()
+    if leave_out is not None:
+        planned = [(name, out) for name, out in planned if not leave_out(name, out)]
+    if len(planned) > BATCH_MAX_FILES:
+        raise PdfUserError(f"{base} has {len(planned)} "
+                           f"{'PDFs' if leave_out is None else 'PDFs to run'}; a batch can "
+                           f"process at most {BATCH_MAX_FILES}. Choose a smaller folder, or "
+                           "pass input_paths")
     inputs = [f.resolve() for f in files]
     jobs, existing = [], []
-    for name in files:
-        # Resolved, so a link at an output's place can't redirect it.
-        out = resolve(str(dest / name.relative_to(base)), SETTINGS)
+    for name, out in planned:
         if any(same_file(out, src) for src in inputs):
             raise PdfUserError(f"The result of {_label(name)} would replace an input; "
                                "choose another output_dir")

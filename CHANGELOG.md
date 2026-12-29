@@ -7,6 +7,13 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- Saved workflows run only what's new, in the app: add PDFs to the folder and click **Run
+  now** again, and only those it hasn't done are run, instead of an error saying the
+  results exist. The others are listed as already done, with **Open**; one whose result
+  is from before the PDF or the workflow's steps changed is listed as not run again, and
+  why. *Replace files that already exist* still runs every PDF again. The limit of 100
+  PDFs counts only those to run. What was done is remembered beside the workflow as
+  fingerprints: no file name, path, text or password. New `paperboy.app.done`.
 - A results folder for each saved workflow, in the app: its results go in a folder of its
   own inside `processed` (`processed/Month end`), so two workflows on the same PDFs can't
   replace each other's results, say a password-protected copy with an unprotected one.
