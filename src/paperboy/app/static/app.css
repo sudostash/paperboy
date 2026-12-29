@@ -400,6 +400,7 @@ body.dragging .drop-veil { display: grid; }
 .step-add select { max-width: 320px; }
 .working.workflow progress { flex: 1; max-width: 260px; accent-color: var(--accent); }
 .callout.warn { background: var(--warn-soft); }
+.callout.small { padding: 8px 10px; margin-top: 6px; font-size: 13px; }
 .workflow-files .ok { color: var(--good); font-weight: 600; }
 .workflow-files .bad { color: var(--bad); }
 .workflow-files td { vertical-align: middle; }

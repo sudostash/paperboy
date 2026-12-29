@@ -156,7 +156,9 @@ Drop the PDFs, or choose their folder, then add the steps in order: pick a tool,
 workflow**: each PDF goes through every step, a bar shows how far it has got, and the
 copies are saved under the same names in a `processed` folder beside the originals. The
 list at the end says which were done (with **Open**) and why any failed; the rest still
-run.
+run. When a step redacts words, a PDF without them says **No matches** and gets no copy.
+Look out for the warning about pages with no text: those are usually scans, and the words
+could still be on them.
 
 If you'll do it again next month, name it first: type a name under the steps and click
 **Save workflow**. It's kept under **My workflows**, in the menu under Workflows, and its

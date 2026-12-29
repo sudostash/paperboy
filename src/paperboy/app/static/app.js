@@ -1949,6 +1949,39 @@
     other: "Not run: another file is where its result goes",
   };
 
+  // A PDF a redaction found nothing in, and which step that was.
+  function noMatches(f) {
+    const step = /^Step (\d+)/.exec(f.error || "");
+    return `No matches for step ${step ? step[1] : 1}: what it looks for isn't in the text of the pages ` +
+           "it searched, so no copy was saved." +
+           (f.earlier_output ? " The copy from an earlier run is still there, as it was." : "");
+  }
+
+  // What a redaction couldn't rule out: words on a scanned page are a picture, and words
+  // may be in the file's title or comments when they aren't on its pages.
+  function isUnsure(f) {
+    return Boolean((f.pages_without_text || []).length || (f.found_in || []).length ||
+                   f.attachments_not_searched || f.elsewhere_unchecked);
+  }
+
+  function stillThere(f) {
+    const scans = f.pages_without_text || [], places = f.found_in || [];
+    const attached = f.attachments_not_searched || 0;
+    const said = [];
+    if (scans.length) {
+      const shown = scans.slice(0, 10).join(", ") + (scans.length > 10 ? ` and ${scans.length - 10} more` : "");
+      said.push(`${scans.length === 1 ? `Page ${shown} has` : `Pages ${shown} have`} no text to search (a scan?), ` +
+        "so the words could still be there. Add Make text searchable (OCR) before the redaction, or box them in Redact.");
+    }
+    if (places.length) said.push(`The words are elsewhere in the file: ${places.join(", ")}.`);
+    if (f.elsewhere_unchecked) said.push("Its title, bookmarks, comments and form values couldn't be checked.");
+    if (attached) {
+      said.push(`${attached === 1 ? "Its attached file" : `Its ${attached} attached files`} can't be searched. ` +
+        "Remove hidden data takes attachments out.");
+    }
+    return said.length ? h("div", { class: "callout warn small", "data-still-there": "", text: said.join(" ") }) : null;
+  }
+
   // A workflow's results: how many were done, and each PDF's.
   function workflowResult(result) {
     const files = Array.isArray(result.files) ? result.files : [];
@@ -1959,13 +1992,17 @@
     const said = [n || !skipped.length
       ? `${result.done} of ${n} ${skipped.length ? "new " : ""}${n === 1 ? "PDF" : "PDFs"} done`
       : "Nothing new to run"];
+    if (result.no_matches) said.push(`${result.no_matches} with no matches`);
     if (before) said.push(`${before} already done`);
     if (stale) said.push(`${stale} not run again`);
     if (result.failed) said.push(`${result.failed} failed`);
     if (result.not_run) said.push(`${result.not_run} not run`);
+    const unsure = files.filter(isUnsure).length;
     const rows = files.map((f) => h("tr", { "data-status": f.status },
       h("td", { text: basename(f.input) }),
-      h("td", {}, f.status === "done"
+      h("td", {}, f.status === "no_matches"
+        ? h("span", { class: "muted", text: noMatches(f) })
+        : f.status === "done"
         ? h("span", {}, h("span", { class: "ok", text: "Saved " }),
             h("button", { type: "button", class: "btn small", text: "Open",
                           "aria-label": `Open the result of ${basename(f.input)}`,
@@ -1976,15 +2013,18 @@
                                      "aria-label": `Open the earlier result of ${basename(f.input)}`,
                                      onclick: () => api.open(f.output) }) : null)
         : h("span", { class: f.status === "failed" ? "bad" : "muted",
-                      text: f.status === "failed" ? f.error || "Failed" : "Not run" }))));
+                      text: f.status === "failed" ? f.error || "Failed" : "Not run" }),
+        stillThere(f))));
     return h("div", {},
-      h("div", { class: `callout ${result.failed || result.not_run || stale ? "warn" : "good"}` },
+      h("div", { class: `callout ${result.failed || result.not_run || stale || unsure || (result.no_matches && !result.done) ? "warn" : "good"}` },
         h("h2", { text: said.join(", ") }),
         result.stopped ? h("p", { text: `${result.stopped}, so the rest weren't run.` }) : null,
         stale ? h("p", { "data-stale": "", text: `${stale === 1 ? "One PDF's result is" : `${stale} PDFs' results are`} ` +
           "from before something changed (see below). To run " + (stale === 1 ? "it" : "them") +
           ' again, tick "Replace files that already exist": that runs every PDF.' }) : null,
-        h("div", {}, "Saved in:"), savedRow(result.output_dir, true)),
+        unsure ? h("p", { "data-unsure": "", text: `Check ${unsure === 1 ? "1 PDF" : `${unsure} PDFs`} before sharing: ` +
+          "words you asked to redact could still be in " + (unsure === 1 ? "it" : "them") + " (see below)." }) : null,
+        result.done || skipped.length ? [h("div", {}, "Saved in:"), savedRow(result.output_dir, true)] : null),
       h("div", { class: "table-wrap" }, h("table", { class: "result-table workflow-files" },
         h("thead", {}, h("tr", {}, h("th", { text: "PDF" }), h("th", { text: "Result" }))),
         h("tbody", {}, rows))));

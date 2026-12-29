@@ -1771,7 +1771,8 @@ def test_a_saved_workflow_run_again_runs_only_whats_new(api, monthly):
     assert ran(result) == {"feb.pdf": "done", "jan.pdf": "done"}
     assert (result["done"], result["failed"], result["skipped"]) == (1, 0, 1)
     assert result["files"][1] == {"input": str((folder / "jan.pdf").resolve()), "why": "done",
-                                  "status": "skipped", "output": str(first.resolve())}
+                                  "status": "skipped", "output": str(first.resolve()),
+                                  "pages_without_text": [], "attachments_not_searched": 0}
     assert first.stat().st_mtime_ns == before
     assert first.resolve() in api._made                    # its earlier result may be opened
     result = run_saved(api, wf)["result"]                                   # nothing new
@@ -1783,6 +1784,23 @@ def test_what_was_done_is_remembered_when_the_app_is_opened_again(api, settings,
     wf, folder = monthly
     again = A.Api(settings)
     assert run_saved(again, wf)["result"]["skipped"] == 1
+
+
+def test_what_a_redaction_couldnt_search_is_still_said_when_its_left_out(api, tmp_path):
+    from reportlab.pdfgen import canvas
+    folder = tmp_path / "in"
+    folder.mkdir()
+    c = canvas.Canvas(str(folder / "a.pdf"))
+    c.drawString(72, 720, "Dear Priya")
+    c.showPage()
+    c.rect(72, 700, 200, 20, fill=1)                      # a scan: nothing to search
+    c.showPage()
+    c.save()
+    steps = [{"tool": "redact_pdf", "args": {"texts": ["Priya"]}}]
+    wf = api.save_workflow("Names out", steps, {"folder": str(folder)})["saved"]
+    for status in ("done", "skipped"):
+        [f] = run_saved(api, wf)["result"]["files"]
+        assert (f["status"], f["pages_without_text"]) == (status, [2])
 
 
 def test_another_folders_pdf_isnt_taken_for_one_already_done(api, tmp_path):
