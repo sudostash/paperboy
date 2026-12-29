@@ -14,7 +14,7 @@
   const MAX_TABLE_ROWS = 300;
   const MAX_LIST = 30;
   // What a saved workflow keeps besides its steps (Python's saved.OPTIONS).
-  const SAVED_OPTIONS = ["folder", "recursive", "output_dir", "stop_on_error", "overwrite"];
+  const SAVED_OPTIONS = ["folder", "recursive", "output_dir", "stop_on_error", "overwrite", "name_pattern"];
   const STOPPING = "Stopping after this step…";
   const PROGRESS_EVERY_MS = 700;  // how often a running workflow is asked how far it's got
 
@@ -1878,6 +1878,7 @@
       wf.options.output_dir ? h("div", { class: "muted", "data-saves-into": "",
                                          text: `Saves into ${wf.options.output_dir}${wf.options.overwrite ? ", replacing files already there: open it to run" : ""}` })
         : h("div", { class: "muted", "data-saves-into": "", text: `Saves into ${resultsFolder(wf)}` }),
+      wf.options.name_pattern ? h("div", { class: "muted", text: `Names results ${wf.options.name_pattern}` }) : null,
       note.textContent ? note : null),
       actions);
     return card;
