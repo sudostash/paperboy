@@ -34,7 +34,7 @@ from .engine.base import KNOWN_USER_PASSWORD, known_user_password, open_pdf
 from .engine.files import MAX_RESULTS as MAX_LISTED
 from .engine.survey import blank as _unread
 from .engine.survey import survey_pdf as _survey
-from .errors import NoMatches, PdfUserError
+from .errors import NoMatches, PdfUserError, Stopped
 from .paths import prepare_output, require_input, resolve, same_file
 from .results import (
     AddCommentsResult,
@@ -399,6 +399,8 @@ _BATCH_OWN_FOLDER: ContextVar[str | None] = ContextVar("paperboy_batch_own_folde
 # Called with each PDF of a batch and where its result would go: true leaves it out. The
 # app sets it, for a saved workflow to run only what it hasn't done.
 _BATCH_LEAVE_OUT: ContextVar = ContextVar("paperboy_batch_leave_out", default=None)
+# An Event that stops a batch once it's set, before its next step (the app's Stop button).
+_STOP: ContextVar = ContextVar("paperboy_stop", default=None)
 
 
 def _report(ctx, done: int, total: int, message: str) -> None:
@@ -2272,6 +2274,12 @@ def _check_plan(plan: list) -> None:
                 raise ToolError(f"Step {n} ({tool}): {exc}") from None
 
 
+def _check_stopped() -> None:
+    stop = _STOP.get()
+    if stop is not None and stop.is_set():
+        raise Stopped("Stopped; nothing saved for this PDF")
+
+
 def _run_plan(src: Path, plan: list, out: Path, replace: bool, password: str | None) -> dict:
     """Run checked steps on *src*, each on the result of the one before, and save the
     last result at *out*: each step's results (without file paths) and the protection
@@ -2287,6 +2295,7 @@ def _run_plan(src: Path, plan: list, out: Path, replace: bool, password: str | N
     try:
         with tempfile.TemporaryDirectory() as tmp:
             for n, (tool, args) in enumerate(plan, 1):
+                _check_stopped()
                 if n > 1 and time.monotonic() > deadline:
                     raise PdfUserError(f"The pipeline took over {PIPELINE_TIME_LIMIT_S} s; "
                                        f"stopped before step {n} ({tool}), nothing saved")
@@ -2315,6 +2324,7 @@ def _run_plan(src: Path, plan: list, out: Path, replace: bool, password: str | N
                 if tool == "decrypt_pdf":
                     pw = None
                     KNOWN_USER_PASSWORD.set(None)
+            _check_stopped()
             _publish(current, out, replace)
     finally:
         KNOWN_USER_PASSWORD.reset(token)
@@ -2559,7 +2569,10 @@ def batch_process(
                                    "nothing saved for it")
             ran = _run_plan(src, plan, out, replace, password)
         except Exception as exc:
-            if isinstance(exc, NoMatches):
+            if isinstance(exc, Stopped):
+                stopped = "You stopped it"
+                files.append(_skipped(name, "not_run", None))
+            elif isinstance(exc, NoMatches):
                 files.append({**_skipped(name, "no_matches", str(exc)),
                               "pages_without_text": exc.pages_without_text,
                               "found_in": exc.found_in,

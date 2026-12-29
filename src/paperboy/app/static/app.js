@@ -15,6 +15,7 @@
   const MAX_LIST = 30;
   // What a saved workflow keeps besides its steps (Python's saved.OPTIONS).
   const SAVED_OPTIONS = ["folder", "recursive", "output_dir", "stop_on_error", "overwrite"];
+  const STOPPING = "Stopping after this step…";
   const PROGRESS_EVERY_MS = 700;  // how often a running workflow is asked how far it's got
 
   let api = null;
@@ -1885,10 +1886,13 @@
     return ok ? args : null;
   }
 
-  async function run() {
+  // Run what's on the screen; with *again* ({result, only}), only the PDFs of an earlier
+  // result that weren't done, with the form as it is now (a password corrected, say).
+  async function run(again) {
     if (!current || current.runBtn.disabled) return;   // one run at a time
     const args = collect();
     if (!args) return;
+    if (again && again.only) args.only = again.only;
     const { screen, runBtn, status } = current;
     if (current.saved) args.workflow = current.saved.id;   // its results go in its own folder
     const here = current;
@@ -1902,7 +1906,10 @@
     if (watch) clearInterval(watch);
     if (current !== here) return;          // the user moved on to another tool
     runBtn.disabled = false;
+    if (screen.tool === "batch_process" && reply.result) reply.result.ran = JSON.stringify(args.steps);
+    if (again && again.only && reply.result) reply.result = combined(again.result, reply.result);
     status.replaceChildren(reply.error ? failure(reply.error) : success(reply.result, screen));
+    if (again && again.only && reply.error) status.append(workflowResult(again.result));   // still so
     status.scrollIntoView({ behavior: "smooth", block: "nearest" });
   }
 
@@ -1910,8 +1917,15 @@
   function watchProgress(status) {
     const bar = h("progress", { max: "1", value: "0", "aria-label": "Workflow progress" });
     const text = h("span", { text: "Starting…" });
+    const stop = h("button", { type: "button", class: "btn small", "data-stop": "", text: "Stop",
+      onclick: async () => {
+        stop.disabled = true;
+        text.textContent = STOPPING;
+        const r = await api.stop_workflow().catch(() => null);
+        if (!r || !r.stopping) stop.disabled = false;
+      } });
     status.replaceChildren(h("div", { class: "working workflow" },
-      h("span", { class: "spinner", "aria-hidden": "true" }), text, bar));
+      h("span", { class: "spinner", "aria-hidden": "true" }), text, bar, stop));
     let asking = false;
     return setInterval(async () => {
       if (asking) return;
@@ -1919,7 +1933,7 @@
       const p = await api.workflow_progress().catch(() => null);
       asking = false;
       if (!p || !p.total || !text.isConnected) return;
-      text.textContent = p.done < p.total ? p.message : "Finishing…";
+      text.textContent = p.stopping ? STOPPING : p.done < p.total ? p.message : "Finishing…";
       bar.max = p.total;
       bar.value = p.done;
     }, PROGRESS_EVERY_MS);
@@ -1939,6 +1953,30 @@
                     onclick: () => api.open(path) }),
       h("button", { type: "button", class: "btn small", text: "Show in Finder",
                     onclick: () => api.reveal(path) }));
+  }
+
+  // An earlier result with some of its PDFs run again: each PDF as it now stands.
+  function combined(before, now) {
+    // Each result keeps the folder and the steps of its own run: the form may have
+    // changed in between.
+    const from = (run) => run.files.map((f) => ({ folder: run.output_dir, ran: run.ran, ...f }));
+    const fresh = new Map(from(now).map((f) => [f.input, f]));
+    const files = from(before).map((f) => fresh.get(f.input) || f);
+    const count = (s) => files.filter((f) => f.status === s).length;
+    const folders = [...new Set(files.filter((f) => f.output).map((f) => f.folder))];
+    const ran = new Set(files.filter((f) => f.status !== "skipped").map((f) => f.ran));
+    return { ...now, files, folders: folders.length ? folders : [now.output_dir], mixed: ran.size > 1, done: count("done"), no_matches: count("no_matches"),
+             failed: count("failed"), not_run: count("not_run"), skipped: count("skipped") };
+  }
+
+  // The button that runs again the PDFs that failed and those not reached.
+  function againButton(result) {
+    const left = result.files.filter((f) => f.status === "failed" || f.status === "not_run");
+    if (!left.length) return null;
+    const text = !result.not_run ? `Retry ${left.length} failed`
+      : !result.failed ? `Run the other ${left.length}` : `Retry failed and run the rest (${left.length})`;
+    return h("div", { class: "again" }, h("button", { type: "button", class: "btn", "data-again": "", text,
+      onclick: () => run({ result, only: left.map((f) => f.input) }) }));
   }
 
   // Why a saved workflow left a PDF out (Python's done.py).
@@ -2024,7 +2062,11 @@
           ' again, tick "Replace files that already exist": that runs every PDF.' }) : null,
         unsure ? h("p", { "data-unsure": "", text: `Check ${unsure === 1 ? "1 PDF" : `${unsure} PDFs`} before sharing: ` +
           "words you asked to redact could still be in " + (unsure === 1 ? "it" : "them") + " (see below)." }) : null,
-        result.done || skipped.length ? [h("div", {}, "Saved in:"), savedRow(result.output_dir, true)] : null),
+        result.done || skipped.length ? [h("div", {}, "Saved in:"),
+          ...(result.folders || [result.output_dir]).map((folder) => savedRow(folder, true))] : null,
+        result.mixed ? h("p", { "data-mixed": "", text: "The steps were changed between these runs, so the PDFs " +
+          "run again had the steps as they are now, and the others didn't." }) : null,
+        againButton({ ...result, files })),
       h("div", { class: "table-wrap" }, h("table", { class: "result-table workflow-files" },
         h("thead", {}, h("tr", {}, h("th", { text: "PDF" }), h("th", { text: "Result" }))),
         h("tbody", {}, rows))));

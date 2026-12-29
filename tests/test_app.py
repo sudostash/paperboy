@@ -584,6 +584,7 @@ def test_only_the_apps_page_is_answered(api, doc):
                  lambda: api.page_thumbnails(str(doc), 1, 2),
                  lambda: api.find_personal_data({"input_path": str(doc)}),
                  lambda: api.run("pdf_info", {"input_path": str(doc)}),
+                 lambda: api.stop_workflow(),
                  lambda: api.saved_workflows(),
                  lambda: api.save_workflow("x", [{"tool": "optimize_pdf"}]),
                  lambda: api.delete_workflow("a" * 32),
@@ -1422,6 +1423,91 @@ def test_results_may_be_saved_in_a_folder_holding_the_one_chosen(api, tmp_path):
     assert reply["result"]["files"][0]["output"] == str((tmp_path / "Docs" / "a.pdf").resolve())
 
 
+def three(tmp_path) -> Path:
+    folder = tmp_path / "three"
+    (folder / "sub").mkdir(parents=True)
+    for name in ("a.pdf", "b.pdf", "sub/c.pdf"):
+        _make_pdf_at(folder / name)
+    return folder
+
+
+def stop_at(api, monkeypatch, nth: int, step: str) -> None:
+    """Click Stop while the nth PDF is on *step*."""
+    real, seen = server._step_runners(), []
+
+    def runner(src, out, args, password):
+        seen.append(src)
+        if len(seen) == nth:
+            assert api.workflow_progress()["stopping"] is False
+            assert api.stop_workflow() == {"stopping": True}
+            assert api.workflow_progress()["stopping"] is True
+        return real[step](src, out, args, password)
+    monkeypatch.setattr(server, "_step_runners", lambda: {**real, step: runner})
+
+
+@pytest.mark.parametrize("step", ["add_watermark", "add_page_numbers"])      # first, last
+def test_stop_keeps_whats_done_and_saves_nothing_for_the_one_its_on(api, tmp_path, monkeypatch,
+                                                                    step):
+    folder = three(tmp_path)
+    stop_at(api, monkeypatch, 2, step)
+    result = api.run("batch_process", {"folder": str(folder), "recursive": True,
+                                       "steps": WATERMARK})["result"]
+    assert ran(result) == {"a.pdf": "done", "b.pdf": "not_run", "c.pdf": "not_run"}
+    assert (result["done"], result["not_run"]) == (1, 2)
+    assert result["stopped"] == "You stopped it"
+    assert [p.name for p in (folder / "processed").rglob("*") if p.is_file()] == ["a.pdf"]
+    assert api.workflow_progress() is None and server._STOP.get() is None
+    # The next run isn't stopped by the last one's Stop, and does only the rest if asked,
+    # each where it would have been.
+    rest = [f["input"] for f in result["files"] if f["status"] == "not_run"]
+    again = api.run("batch_process", {"folder": str(folder), "recursive": True,
+                                      "steps": WATERMARK, "only": rest})["result"]
+    assert ran(again) == {"b.pdf": "done", "c.pdf": "done"} and again["stopped"] is None
+    assert (folder / "processed" / "sub" / "c.pdf").exists()
+
+
+def test_stop_with_nothing_running_does_nothing(api, tmp_path):
+    assert api.stop_workflow() == {"stopping": False}
+    folder = three(tmp_path)
+    assert api.run("batch_process", {"folder": str(folder), "steps": WATERMARK})[
+        "result"]["done"] == 2
+
+
+def test_failed_pdfs_are_tried_again_alone(api, tmp_path):
+    folder = three(tmp_path)
+    (folder / "sub" / "bad.pdf").write_bytes(b"not a PDF")
+    args = {"input_paths": [str(folder / n) for n in ("a.pdf", "sub/bad.pdf")],
+            "steps": WATERMARK}
+    first = api.run("batch_process", args)["result"]
+    assert ran(first) == {"a.pdf": "done", "bad.pdf": "failed"}
+    before = (folder / "processed" / "a.pdf").stat().st_mtime_ns
+    _make_pdf_at(folder / "sub" / "bad.pdf")
+    again = api.run("batch_process", {**args, "only": [first["files"][1]["input"]]})["result"]
+    assert ran(again) == {"bad.pdf": "done"}
+    assert (folder / "processed" / "sub" / "bad.pdf").exists()          # not processed/bad.pdf
+    assert (folder / "processed" / "a.pdf").stat().st_mtime_ns == before
+
+
+def test_a_saved_workflows_failed_pdfs_are_tried_again(api, monthly):
+    wf, folder = monthly
+    bad = folder / "bad.pdf"
+    bad.write_bytes(b"not a PDF")
+    run_saved(api, wf)
+    _make_pdf_at(bad)
+    again = run_saved(api, wf, only=[str(bad.resolve())])["result"]
+    assert ran(again) == {"bad.pdf": "done"}                # the one done isn't listed again
+
+
+@pytest.mark.parametrize("only, said", [
+    (["/nowhere/x.pdf"], "aren't among those chosen now"), ([], "aren't among those chosen now"),
+    ("a.pdf", "Choose the PDFs to try again"), ([5], "Choose the PDFs to try again"),
+])
+def test_what_to_try_again_must_be_among_the_pdfs(api, tmp_path, only, said):
+    folder = three(tmp_path)
+    reply = api.run("batch_process", {"folder": str(folder), "steps": WATERMARK, "only": only})
+    assert said in reply["error"] and not (folder / "processed").exists()
+
+
 def test_one_workflow_runs_at_a_time(api, make_pdf, monkeypatch):
     a = make_pdf("a.pdf", 1)
     second = []
@@ -1449,7 +1535,7 @@ def test_a_workflow_reports_its_progress_while_it_runs(api, make_pdf, monkeypatc
     assert api.workflow_progress() is None
     reply = api.run("batch_process", {"input_paths": [str(a)], "steps": WATERMARK})
     assert reply["result"]["done"] == 1
-    assert seen == [{"done": 0, "total": 1, "message": "1 of 1: “a.pdf”"}]
+    assert seen == [{"done": 0, "total": 1, "message": "1 of 1: “a.pdf”", "stopping": False}]
     assert api.workflow_progress() is None and server._PROGRESS.get() is None
 
 
