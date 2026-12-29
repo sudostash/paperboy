@@ -184,7 +184,8 @@ SCREENS: tuple[Screen, ...] = (
             Field("steps", "steps", "Steps", "Each PDF goes through them in order; only the "
                   "result of the last is saved.", required=True, max=20),
             Field("output_dir", "folder", "Save into folder", "Leave empty for a "
-                  "\"processed\" folder beside the PDFs. The results keep their names.",
+                  "\"processed\" folder beside the PDFs (a saved workflow has a folder of its "
+                  "own inside it). The results keep their names.",
                   placeholder="A \"processed\" folder beside the PDFs"),
             toggle("stop_on_error", "Stop at the first PDF that fails", advanced=True,
                    help="Otherwise the rest still run, and each failure is listed."),

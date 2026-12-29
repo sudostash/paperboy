@@ -1496,6 +1496,7 @@ def test_a_saved_workflow_comes_back_with_its_steps_and_options(api):
     assert kept["name"] == "Month end" and kept["steps"] == SAVED
     assert kept["options"] == {"folder": "/Statements", "recursive": True}
     assert kept["problem"] is None and kept["retype"] == [] and kept["quick"] is True
+    assert kept["results"] == "Month end"
     assert api.saved_workflows()["workflows"] == [kept]
 
 
@@ -1690,11 +1691,67 @@ def test_a_saved_workflow_runs_on_its_folder(api, tmp_path):
         _make_pdf_at(folder / name)
     wf = api.save_workflow("Month end", WATERMARK, {"folder": str(folder)})["saved"]
     again = api.saved_workflows()["workflows"][0]
-    args = {"steps": again["steps"], **again["options"]}      # as the page opens and runs it
-    result = api.run("batch_process", args)["result"]
+    result = run_saved(api, again)["result"]
     assert wf["id"] == again["id"] and result["done"] == 2
-    assert sorted(p.name for p in (folder / "processed").iterdir()) == ["feb.pdf", "jan.pdf"]
-    assert "DRAFT" in _page_texts(api, folder / "processed" / "jan.pdf")[0]
+    own = folder / "processed" / "Month end"
+    assert result["output_dir"] == str(own.resolve())
+    assert sorted(p.name for p in own.iterdir()) == ["feb.pdf", "jan.pdf"]
+    assert "DRAFT" in _page_texts(api, own / "jan.pdf")[0]
+    assert server._BATCH_OWN_FOLDER.get() is None
+
+
+def run_saved(api, wf: dict, **more) -> dict:
+    """Run a saved workflow as the page opens and runs it."""
+    return api.run("batch_process", {"steps": wf["steps"], **wf["options"],
+                                     "workflow": wf["id"], **more})
+
+
+def test_two_workflows_on_one_folder_cannot_replace_each_others_results(api, tmp_path):
+    folder = tmp_path / "statements"
+    (folder / "old").mkdir(parents=True)
+    for name in ("jan.pdf", "old/dec.pdf"):
+        _make_pdf_at(folder / name)
+    options = {"folder": str(folder), "recursive": True, "overwrite": True}
+    stamp = api.save_workflow("Stamp", WATERMARK, options)["saved"]
+    small = api.save_workflow("Small", [{"tool": "optimize_pdf"}], options)["saved"]
+    assert run_saved(api, stamp)["result"]["done"] == 2
+    stamped = (folder / "processed" / "Stamp" / "jan.pdf").read_bytes()
+    for _ in range(2):                        # nor are one's results run by the other
+        result = run_saved(api, small)["result"]
+        assert result["done"] == 2 and len(result["files"]) == 2
+    assert result["output_dir"] == str((folder / "processed" / "Small").resolve())
+    assert (folder / "processed" / "Small" / "old" / "dec.pdf").exists()
+    assert (folder / "processed" / "Stamp" / "jan.pdf").read_bytes() == stamped
+    # Steps run without saving them use the folder itself, and leave out everyone's results.
+    result = api.run("batch_process", {"steps": WATERMARK, **options})["result"]
+    assert result["output_dir"] == str((folder / "processed").resolve())
+    assert len(result["files"]) == 2
+
+
+def test_a_saved_workflows_chosen_pdfs_go_to_its_own_folder(api, make_pdf, tmp_path):
+    a = make_pdf("a.pdf", 1)
+    wf = api.save_workflow("Pick", WATERMARK)["saved"]
+    result = run_saved(api, wf, input_paths=[str(a)])["result"]
+    assert result["files"][0]["output"] == str(
+        (tmp_path / "processed" / "Pick" / "a.pdf").resolve())
+
+
+def test_a_saved_workflow_saves_where_it_is_told_if_it_is(api, tmp_path):
+    folder, out = tmp_path / "in", tmp_path / "out"
+    folder.mkdir()
+    _make_pdf_at(folder / "a.pdf")
+    wf = api.save_workflow("Out", WATERMARK, {"folder": str(folder), "output_dir": str(out)})
+    assert run_saved(api, wf["saved"])["result"]["output_dir"] == str(out.resolve())
+    assert (out / "a.pdf").exists() and not (folder / "processed").exists()
+
+
+@pytest.mark.parametrize("workflow", ["f" * 32, "../../x", 5, ["x"]])
+def test_a_run_for_a_workflow_that_isnt_saved_does_nothing(api, tmp_path, workflow):
+    _make_pdf_at(tmp_path / "a.pdf")
+    reply = api.run("batch_process", {"folder": str(tmp_path), "steps": WATERMARK,
+                                      "workflow": workflow})
+    assert "isn't saved any more" in reply["error"]
+    assert not (tmp_path / "processed").exists()
 
 
 def test_saving_does_not_depend_on_pdfs_being_chosen(api):

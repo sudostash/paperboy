@@ -2050,7 +2050,9 @@ def build_and_save(page, tmp_path, name="Month end", folder=True, recursive=Fals
 
 
 def test_a_built_workflow_is_saved_by_name_and_listed(app, tmp_path):
-    assert build_and_save(app, tmp_path, recursive=True) == "Saved as “Month end”. See My workflows"
+    assert build_and_save(app, tmp_path, recursive=True) == (
+        "Saved as “Month end”. Its results go in processed/Month end, beside its PDFs. "
+        "See My workflows")
     [wf] = kept(app)
     assert wf["name"] == "Month end"
     assert [s["tool"] for s in wf["steps"]] == ["add_watermark", "add_page_numbers"]
@@ -2244,10 +2246,29 @@ def test_run_now_runs_a_saved_workflow_on_its_folder(app, tmp_path):
     card(app, "Month end").locator("[data-run]").click()
     app.wait_for_selector(".status .callout", timeout=60_000)
     out = app.inner_text(".status")
-    assert out.startswith("2 of 2 PDFs done") and str((folder / "processed").resolve()) in out
-    assert sorted(p.name for p in (folder / "processed").iterdir()) == ["feb.pdf", "jan.pdf"]
+    own = folder / "processed" / "Month end"
+    assert out.startswith("2 of 2 PDFs done") and str(own.resolve()) in out
+    assert sorted(p.name for p in own.iterdir()) == ["feb.pdf", "jan.pdf"]
     assert sent[-1]["folder"] == str(folder) and sent[-1]["steps"][0]["args"]["text"] == "DRAFT"
     assert "Saved workflow “Month end”" in app.inner_text("[data-saved-notice]")
+    assert "Its results go in processed/Month end" in app.inner_text("[data-saved-notice]")
+    open_saved(app)
+    assert card(app, "Month end").locator("[data-saves-into]").inner_text() == \
+        "Saves into processed/Month end, beside its PDFs"
+
+
+def test_steps_use_the_workflows_own_folder_once_saved_and_not_before(app, tmp_path):
+    build_and_save(app, tmp_path, "First")
+    sent = sending(app)
+    assert str((tmp_path / "statements" / "processed" / "First").resolve()) in run(app)
+    assert sent[-1]["workflow"] == kept(app)[0]["id"]
+    show(app, "batch_process")                                      # a new one, not saved
+    app.api.picks.append(str(tmp_path / "statements"))
+    field(app, "folder").locator("button").click()
+    add_step(app, "optimize_pdf")
+    run(app)
+    assert "workflow" not in sent[-1]
+    assert (tmp_path / "statements" / "processed" / "jan.pdf").exists()
 
 
 def test_a_save_that_lands_after_moving_on_leaves_the_new_workflow_alone(app):
@@ -2307,6 +2328,9 @@ def test_run_now_again_replaces_the_last_results_if_the_workflow_says_to(app, tm
         app.wait_for_selector(".status .callout.good", timeout=60_000)
         assert app.inner_text(".status").startswith("1 of 1 PDF done")
         open_saved(app)
+    card(app, "Keeps").locator("[data-run]").click()           # another's results aren't its
+    app.wait_for_selector(".status .callout.good", timeout=60_000)
+    open_saved(app)
     card(app, "Keeps").locator("[data-run]").click()           # its folder now has results
     app.wait_for_selector(".status .callout.bad")
     assert "already exist" in app.inner_text(".status")

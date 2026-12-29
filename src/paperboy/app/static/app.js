@@ -1730,8 +1730,12 @@
     const lost = left ? ` ${left} of its steps can't be run by this version of Paperboy and were left out.` : "";
     return h("div", { class: `callout ${left || wf.problem ? "warn" : "info"}`, role: "note", "data-saved-notice": "" },
       h("strong", { text: `Saved workflow “${wf.name}”. ` }),
-      "Change what you like, then Save to keep the changes, or Run workflow." + typed + lost);
+      "Change what you like, then Save to keep the changes, or Run workflow." +
+      (wf.options.output_dir ? "" : ` Its results go in ${resultsFolder(wf)}.`) + typed + lost);
   }
+
+  // Where a saved workflow's results go unless it names a folder: one of its own.
+  function resultsFolder(wf) { return `processed/${wf.results}, beside its PDFs`; }
 
   function savePanel() {
     const nameId = id("workflow-name");
@@ -1763,6 +1767,7 @@
       refresh();
       say.className = "save-status";
       say.replaceChildren(`Saved as “${reply.saved.name}”. `,
+        reply.saved.options.output_dir ? "" : `Its results go in ${resultsFolder(reply.saved)}. `,
         h("button", { type: "button", class: "link", text: "See My workflows", onclick: showSaved }),
         reply.saved.retype.length ? ` Passwords aren't saved: you'll type the one for ${reply.saved.retype.join(" and ")} each time.` : "");
     }
@@ -1848,7 +1853,8 @@
       h("div", { class: "muted" }, wf.steps.map((s) => title(s.tool)).join(" → ")),
       where ? h("div", { class: "muted", text: `Runs on ${where}${wf.options.overwrite && !wf.options.output_dir ? ", replacing the results of earlier runs" : ""}` }) : null,
       wf.options.output_dir ? h("div", { class: "muted", "data-saves-into": "",
-                                         text: `Saves into ${wf.options.output_dir}${wf.options.overwrite ? ", replacing files already there: open it to run" : ""}` }) : null,
+                                         text: `Saves into ${wf.options.output_dir}${wf.options.overwrite ? ", replacing files already there: open it to run" : ""}` })
+        : h("div", { class: "muted", "data-saves-into": "", text: `Saves into ${resultsFolder(wf)}` }),
       note.textContent ? note : null),
       actions);
     return card;
@@ -1884,6 +1890,7 @@
     const args = collect();
     if (!args) return;
     const { screen, runBtn, status } = current;
+    if (current.saved) args.workflow = current.saved.id;   // its results go in its own folder
     const here = current;
     runBtn.disabled = true;
     status.replaceChildren(h("div", { class: "working" }, h("span", { class: "spinner", "aria-hidden": "true" }),

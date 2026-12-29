@@ -462,4 +462,90 @@ def test_json_files_not_named_as_workflows_are_counted_unread(store, monkeypatch
 
 def test_check_returns_only_what_is_kept():
     got = S.check({**record(), "extra": "ignored", "steps": [{"tool": "x", "args": {"a": 1}}]})
-    assert set(got) == {"id", "name", "saved", "steps", "options"}
+    assert set(got) == {"id", "name", "saved", "steps", "options", "results"}
+
+
+# --- each one's results folder --------------------------------------------------------------
+
+
+@pytest.mark.parametrize("name, folder", [
+    ("Month end", "Month end"),
+    ("a/b", "a-b"), ("a\\b", "a-b"), ('say: "x"?*<|>', "say- -x------"),
+    ("..", "workflow"), (".hidden", "hidden"), ("../../etc", "-..-etc"),
+    ("ends in dots...", "ends in dots"),
+    ("CON", "_CON"), ("nul.pdf", "_nul.pdf"), ("com1", "_com1"), ("Console", "Console"),
+    ("Cafe\u0301", "Caf\u00e9"), ("\u2713 Done", "\u2713 Done"),
+])
+def test_a_results_folder_is_one_folder_on_any_system(name, folder):
+    assert S.folder_name(name) == folder
+    assert S.folder_name(folder) == folder                  # and it stays as it is
+
+
+def test_a_results_folders_name_fits_whatever_the_workflows_name(tmp_path):
+    name = "\U0001d538" * S.MAX_NAME                          # four bytes each
+    folder = S.folder_name(name)
+    assert len(folder.encode()) <= S.MAX_FOLDER_BYTES and name.startswith(folder)
+    (tmp_path / folder).mkdir()
+
+
+def test_a_long_name_windows_keeps_for_itself_can_be_saved(store):
+    name = "con." + "\U0001f600" * 60                     # 244 bytes, before its "_"
+    kept = store.save(name, STEPS)
+    assert len(kept["results"].encode()) <= S.MAX_FOLDER_BYTES
+    assert [w["name"] for w in store.list()[0]] == [name] and store.list()[1] == 0
+
+
+def test_a_workflow_has_a_results_folder_named_for_it(store):
+    assert store.save("Month end", STEPS)["results"] == "Month end"
+    assert store.list()[0][0]["results"] == "Month end"
+
+
+def test_names_that_make_the_same_folder_get_folders_of_their_own(store):
+    long = "\U0001d538" * (S.MAX_NAME - 1)
+    kept = [store.save(n, STEPS) for n in ("a/b", "a:b", "A?B", long + "1", long + "2")]
+    folders = [r["results"] for r in kept]
+    assert folders[0] == "a-b" and folders[1] == f"a-b ({kept[1]['id'][:8]})"
+    assert len({f.casefold() for f in folders}) == 5
+    listed, unread = store.list()
+    assert unread == 0 and sorted(r["results"] for r in listed) == sorted(folders)
+
+
+def test_renaming_keeps_the_results_folder_and_no_other_workflow_gets_it(store):
+    first = store.save("Old", STEPS)
+    again = store.save("New", STEPS, None, first["id"])
+    assert again["name"] == "New" and again["results"] == "Old"
+    other = store.save("Old", STEPS)
+    assert other["results"] == f"Old ({other['id'][:8]})"
+
+
+def test_a_workflow_from_before_results_folders_gets_one(store):
+    put(store, "a" * 32 + ".json", record(name="Mine"))
+    put(store, "b" * 32 + ".json", record(id="b" * 32, name="Yours", results="Mine"))
+    mine, yours = store.list()[0]
+    assert yours["results"] == "Mine"                          # what a file names comes first
+    assert mine["results"] == "Mine (aaaaaaaa)"
+    assert store.save("Mine", STEPS, None, "a" * 32)["results"] == mine["results"]    # kept
+
+
+def test_two_files_naming_one_results_folder_do_not_share_it(store):
+    put(store, "a" * 32 + ".json", record(name="One", results="Same"))
+    put(store, "b" * 32 + ".json", record(id="b" * 32, name="Two", results="SAME"))
+    assert [r["results"] for r in store.list()[0]] == ["Same", "Two"]
+
+
+@pytest.mark.parametrize("results", ["", "..", "../x", "/etc", "a/b", ".x", "x.", 5, ["x"],
+                                     "a\x00b", "x" * 300, "\u202egpj"])
+def test_a_results_folder_that_isnt_one_is_refused(store, results):
+    put(store, "a" * 32 + ".json", record(results=results))
+    assert store.list() == ([], 1)
+
+
+def test_one_workflow_is_read_by_its_id(store):
+    first = store.save("One", STEPS)
+    store.save("Two", STEPS)
+    assert store.get(first["id"]) == first
+    with pytest.raises(PdfUserError, match="isn't saved any more"):
+        store.get("f" * 32)
+    for bad in ("../x", None, 5):
+        with pytest.raises(PdfUserError, match="isn't a saved workflow"):
+            store.get(bad)
