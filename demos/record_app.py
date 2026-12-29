@@ -84,9 +84,8 @@ class Picker(Api):
 def reopen(page, api: Api, meanwhile) -> None:
     """Close the app and open it again, as far as its watched folders and its page know,
     with *meanwhile* called in between."""
-    for workflow_id in api.watching():
-        api._watcher.stop(workflow_id)
-    api._saved.let_go()
+    api._close()
+    api._saved = type(api._saved)(api._saved.directory)
     meanwhile()
     api._resume_watching()
     page.reload()

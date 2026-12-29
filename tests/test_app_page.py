@@ -2449,7 +2449,6 @@ def test_a_folder_watched_when_the_app_closed_is_shown_watched_when_it_opens(app
     wf = app.api.save_workflow("Small", [{"tool": "optimize_pdf"}],
                                {"folder": str(folder)})["saved"]["id"]
     app.api._saved.watch(wf)                       # as the app left it
-    app.api._saved.let_go()
     app.api._resume_watching()
     app.reload()                                   # the page opens
     app.wait_for_selector("#menu [data-view=saved]:has-text('(watching 1)')")

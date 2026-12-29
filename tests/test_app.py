@@ -525,6 +525,7 @@ def test_the_app_opens_a_window(monkeypatch):
     monkeypatch.setattr(W, "restart", restarted.append)
     monkeypatch.setattr(A.Api, "_resume_watching", lambda self: resumed.append(self))
     assert W.main(debug=True) == 0
+    assert made["js_api"]._saved._closed                    # what it watched is let go
     assert resumed == [made["js_api"]]                      # folders watched last time
     assert made["js_api"]._updater is found                 # this copy's checkout, if any
     made["js_api"]._restart()

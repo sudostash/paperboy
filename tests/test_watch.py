@@ -523,10 +523,8 @@ def opened(api, settings, tmp_path):
 
     def another(closing=None):
         if closing is not None:                  # as the system does when it closes
-            for i in list(closing.watching()):
-                closing._watcher.stop(i)
+            closing._close()
             until(lambda: closing._watcher._thread is None)
-            closing._saved.let_go()
         copy = A.Api(settings, workflows=tmp_path / "kept")
         copies.append(copy)
         copy._resume_watching()
@@ -606,8 +604,7 @@ def test_only_one_open_copy_watches_and_the_other_takes_over(api, folder, opened
     third._watcher.stop(wf)
     assert "Another open copy" in third.watch_workflow(wf, True)["error"]
     assert api._saved.watched() == [wf] and api.watching()[wf]["watching"]     # not undone
-    api._watcher.stop(wf)
-    api._saved.let_go()                                          # the first closes
+    api._close()                                                 # the first closes
     _make_pdf(folder / "feb.pdf", 1)
     until(lambda: files(other, wf) == {"feb.pdf": "done"})
 
@@ -620,3 +617,99 @@ def test_turned_off_in_one_copy_its_off_in_the_other(api, folder, opened):
     until(lambda: not api.watching()[wf]["watching"])
     assert "another open copy" in api.watching()[wf]["error"]
     assert api._saved.watched() == []
+
+
+def test_one_that_failed_isnt_run_again_each_time_the_app_opens(api, folder, opened):
+    wf = kept(api, folder)
+    (folder / "bad.pdf").write_bytes(b"not a PDF %%EOF")
+    api.watch_workflow(wf, True)
+    until(lambda: files(api, wf) == {"bad.pdf": "failed"})
+    until(lambda: api._saved.tried(wf))
+    assert "bad" not in (api._saved.directory / f"{wf}.tried").read_text()     # no names
+    again = opened(closing=api)
+    _make_pdf(folder / "jan.pdf", 1)
+    until(lambda: files(again, wf) == {"jan.pdf": "done"})
+    _make_pdf(folder / "bad.pdf", 1)                             # it changed
+    until(lambda: files(again, wf) == {"jan.pdf": "done", "bad.pdf": "done"})
+
+
+@pytest.mark.parametrize("again", ["steps", "off and on"])
+def test_one_that_failed_is_run_again_when_asked(api, folder, again):
+    wf = kept(api, folder)
+    (folder / "bad.pdf").write_bytes(b"not a PDF %%EOF")
+    api.watch_workflow(wf, True)
+    until(lambda: api._saved.tried(wf))
+    until(lambda: not api._watcher._watched[wf].tried)           # it has looked again since
+    runs, real = [], api._run
+    api._run = lambda *a, **k: runs.append(a) or real(*a, **k)
+    if again == "steps":
+        api.save_workflow("Numbered", [{"tool": "optimize_pdf"}], {"folder": str(folder)},
+                          replace=wf)
+    else:
+        api.watch_workflow(wf, False)
+        api.watch_workflow(wf, True)
+    until(lambda: runs)
+
+
+def test_what_was_tried_not_being_kept_is_no_failure(api, folder, monkeypatch):
+    def full(*a):
+        raise PdfUserError("disk full")
+    monkeypatch.setattr(api._saved, "note_tried", full)
+    wf = kept(api, folder)
+    (folder / "bad.pdf").write_bytes(b"not a PDF %%EOF")
+    api.watch_workflow(wf, True)
+    until(lambda: files(api, wf) == {"bad.pdf": "failed"})
+
+
+def test_a_workflow_that_cant_be_read_for_a_moment_is_still_watched(api, folder, monkeypatch):
+    wf = kept(api, folder)
+    api.watch_workflow(wf, True)
+    real = api._saved.list
+    monkeypatch.setattr(api._saved, "list", lambda: ([], 0))     # too many files open, say
+    until(lambda: "couldn't be read" in (api.watching()[wf]["error"] or ""))
+    monkeypatch.setattr(api._saved, "list", real)
+    until(lambda: api.watching()[wf]["error"] is None)
+    assert api._saved.watched() == [wf]
+
+
+def test_a_watch_that_cant_be_forgotten_says_so(api, folder, monkeypatch):
+    wf = kept(api, folder)
+    api.watch_workflow(wf, True)
+    real = api._saved.unwatch
+    monkeypatch.setattr(api._saved, "unwatch", lambda i: real(i) and False)
+    reply = api.watch_workflow(wf, False)
+    assert reply["watching"] == {} and "watch the folder again" in reply["error"]
+    assert api.watch_workflow(None, False) == api.watch_workflow("../x", False) == {
+        "watching": {}}
+
+
+@pytest.mark.skipif(os.name != "posix", reason="locks")
+@pytest.mark.parametrize("how", ["off", "closed"])
+def test_a_run_ends_when_its_watch_does(api, folder, opened, monkeypatch, how):
+    for name in ("jan.pdf", "feb.pdf"):
+        _make_pdf(folder / name, 1)
+    wf = kept(api, folder)
+    going, finish = held_up(api, monkeypatch)
+    other = opened()
+    api.watch_workflow(wf, True)
+    assert going.wait(20)
+    if how == "off":
+        other.watch_workflow(wf, False)
+    else:
+        api._close()
+    finish.set()
+    until(lambda: api._progress is None)
+    until(lambda: api._stop.is_set())
+    assert not (folder / "processed" / "Numbered" / "jan.pdf").exists() or not (
+        folder / "processed" / "Numbered" / "feb.pdf").exists()
+
+
+def test_two_that_would_feed_each_other_arent_watched_in_two_copies(api, folder, opened,
+                                                                    tmp_path):
+    out = tmp_path / "out"
+    out.mkdir()
+    first = kept(api, folder, output_dir=str(out))
+    second = api.save_workflow("Back", STEPS, {"folder": str(out), "output_dir": str(folder)})
+    api.watch_workflow(first, True)
+    other = opened()
+    assert "without end" in other.watch_workflow(second["saved"]["id"], True)["error"]

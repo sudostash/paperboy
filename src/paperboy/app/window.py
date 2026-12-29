@@ -137,5 +137,8 @@ def main(debug: bool = False) -> int:
     api._restart = lambda: restart(window)
     window.events.loaded += lambda: loaded(window, api)
     api._resume_watching()
-    webview.start(debug=debug, private_mode=True)
+    try:
+        webview.start(debug=debug, private_mode=True)
+    finally:
+        api._close()
     return 0

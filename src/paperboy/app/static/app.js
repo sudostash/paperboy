@@ -1876,8 +1876,8 @@
       const on = !(watched[wf.id] && watched[wf.id].watching);
       const got = await api.watch_workflow(wf.id, on).catch(() => ({ error: "Paperboy couldn't watch it" }));
       button.disabled = false;
-      if (got.error) { status.replaceChildren(h("div", { class: "bad", text: got.error })); shown = null; return; }
-      keepWatching(got.watching);
+      if (got.watching) keepWatching(got.watching);
+      if (got.error) { status.replaceChildren(h("div", { class: "bad", text: got.error })); shown = null; }
     } });
     const status = h("div", { "data-watch-status": "", role: "status" });
     let shown = null;

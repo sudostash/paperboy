@@ -652,7 +652,7 @@ def test_only_a_plain_file_beside_a_saved_workflow_is_a_watch(store, tmp_path):
         store.watch(wf)
     with pytest.raises(PdfUserError, match="couldn't read"):
         store.still_watched(wf)
-    store.unwatch(wf)                                          # can't be deleted: no crash
+    assert store.unwatch(wf) is False                          # it can't be deleted
     for bad in ("../theirs", None):
         with pytest.raises(PdfUserError):
             store.watch(bad)
@@ -677,7 +677,10 @@ def test_one_copy_at_a_time_holds_a_watch(store):
         with pytest.raises(PdfUserError, match="Another open copy"):
             take(wf)
     store.let_go()
-    assert other.still_watched(wf) is True
+    assert other.still_watched(wf) is True and other.holds(wf)
+    with pytest.raises(PdfUserError, match="closing"):         # it takes nothing back
+        store.still_watched(wf)
+    store = S.Store(store.directory)
     other.unwatch(wf)
     other.watch(wf)                                            # a new file, not the old one
     with pytest.raises(PdfUserError, match="Another open copy"):
@@ -703,3 +706,57 @@ def test_without_locks_a_watch_is_still_kept(store, monkeypatch):
     assert S.Store(store.directory).still_watched(wf) is True and not store._held
     store.unwatch(wf)
     assert store.still_watched(wf) is False
+
+
+@pytest.mark.skipif(os.name != "posix", reason="locks")
+def test_a_disk_without_locks_can_still_be_watched(store, monkeypatch):
+    wf = store.save("Month end", STEPS)["id"]
+
+    def refuse(code):
+        def flock(*a):
+            raise OSError(code, "no")
+        monkeypatch.setattr(S.fcntl, "flock", flock)
+    refuse(S.errno.EIO)                                        # a real failure is one
+    with pytest.raises(PdfUserError, match="couldn't save"):
+        store.watch(wf)
+    refuse(S.errno.ENOLCK)
+    store.watch(wf)
+    assert store.holds(wf) and store.still_watched(wf)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="locks")
+def test_a_watch_that_ended_leaves_another_copys_alone(store):
+    wf = store.save("Month end", STEPS)["id"]
+    other = S.Store(store.directory)
+    other.watch(wf)
+    store.watch_ended(wf)
+    assert other.holds(wf)
+    other.watch_ended(wf)
+    assert store.watched() == []
+
+
+def test_what_a_watch_tried_is_kept_while_its_on(store):
+    wf = store.save("Month end", STEPS)["id"]
+    entry = {"source": [1, 2], "steps": "d" * 32}
+    store.note_tried(wf, {KEY: entry})
+    assert store.tried(wf) == {}                               # it isn't watched
+    store.watch(wf)
+    store.note_tried(wf, {KEY: entry})
+    assert store.tried(wf) == {KEY: entry} and store.list()[1] == 0
+    for bad in ([], {KEY: 5}, {"x": entry}, {KEY: {**entry, "source": [1]}},
+                {KEY: {**entry, "steps": "../x"}}):
+        put(store, f"{wf}.tried", bad)
+        assert store.tried(wf) == {}
+    store.unwatch(wf)
+    (store.directory / f"{wf}.tried").mkdir()                  # can't be deleted: no matter
+    assert store.unwatch(wf) is True
+
+
+def test_a_workflow_that_cant_be_looked_at_isnt_taken_for_deleted(store, monkeypatch):
+    wf = store.save("Month end", STEPS)["id"]
+    assert store.exists(wf) and not store.exists("f" * 32)
+
+    def lstat(self):
+        raise PermissionError
+    monkeypatch.setattr(Path, "lstat", lstat)
+    assert store.exists(wf)

@@ -7,7 +7,8 @@ go on.
 A PDF is run once it has been left alone for some seconds and has an end, so one still being
 copied or downloaded isn't read half-written, and it is run as "Run now" would run it: only
 if the workflow hasn't done it yet, and never over a file already there. One that failed, or
-in which nothing was found to redact, isn't tried again until it changes. When a run can't
+in which nothing was found to redact, isn't tried again until it, or the workflow's steps,
+change (the Api keeps those too, for when the app next opens). When a run can't
 start at all (its results folder can't be used, say), the PDFs are tried one by one, each
 again later.
 """
