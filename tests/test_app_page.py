@@ -829,7 +829,7 @@ def test_scrolling_through_the_pages_and_boxing_on_several(app, tmp_path):
     show(app, "redact_pdf")                                  # nothing to redact now
     drop(app, letter(tmp_path / "letter.pdf"))
     picture(app, 1)
-    assert "Give texts, patterns or areas" in run(app)
+    assert "Give texts, patterns, kinds or areas" in run(app)
 
 
 def test_the_keyboard_scrolls_the_pages(app, tmp_path):
@@ -936,7 +936,7 @@ def test_boxes_never_go_to_a_file_still_being_read(app, tmp_path):
     assert sent == []
     picture(app, 1)
     assert app.locator(".pageview .area").count() == 0
-    assert "Give texts, patterns or areas" in run(app)
+    assert "Give texts, patterns, kinds or areas" in run(app)
 
 
 def test_the_box_redacted_is_the_box_shown(browser, settings, tmp_path, monkeypatch):
