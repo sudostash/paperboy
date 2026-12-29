@@ -7,6 +7,10 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Try it on one PDF**, for workflows in the app: runs the steps on the first PDF (a new
+  one first, for a saved workflow) and shows its first page before and after, with **Open
+  the copy** to look closer and **Try another PDF**. Nothing is saved in your folder: the
+  copy is in a private temporary folder, removed at the next try or when the app closes.
 - **Stop** and **Retry failed**, for workflows in the app. **Stop**, beside the progress
   bar, ends the run after the step it's on: the PDFs already done are kept, nothing is
   saved for the one it was on, and the rest are listed as not run. Under the results,

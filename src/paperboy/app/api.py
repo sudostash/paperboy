@@ -24,6 +24,7 @@ for one redaction (find again for another) and expires, as the review page's lin
 from __future__ import annotations
 
 import base64
+import dataclasses
 import functools
 import io
 import logging
@@ -32,6 +33,7 @@ import secrets
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import warnings
@@ -142,6 +144,7 @@ class Api:
         self._offered: str | None = None  # the commit update_check last offered
         self._reviews: dict[str, dict] = {}   # token → a search for personal data
         self._progress: dict | None = None    # how far the running workflow has got
+        self._trial: tempfile.TemporaryDirectory | None = None   # what "Try it" last made
         self._stop = threading.Event()        # set to stop the running workflow
         self._saved = saved.Store(workflows or saved.default_dir())   # saved workflows
 
@@ -402,7 +405,9 @@ class Api:
         done, unless args["overwrite"]; those left out are listed in the result's files
         as "skipped", with why (see done.py). args["only"] lists the PDFs to run of those
         chosen (as an earlier result's files name them), each saved where it would have
-        been: to try again those that failed. One runs at a time."""
+        been: to try again those that failed. args["tried"] (a list) runs the steps on
+        one PDF only, the first not in that list, saving its result in a temporary folder
+        (gone at the next try, or when the app closes). One runs at a time."""
         from ..paths import resolve
         args = dict(args)
         server = _server()
@@ -411,6 +416,10 @@ class Api:
         if only is not None and (not isinstance(only, list)
                                  or not all(isinstance(p, str) for p in only)):
             return {"error": "Choose the PDFs to try again"}
+        tried = args.pop("tried", None)
+        if tried is not None and (not isinstance(tried, list)
+                                  or not all(isinstance(p, str) for p in tried)):
+            return {"error": "Choose the PDFs to try it on"}
         workflow = args.pop("workflow", None)
         if workflow is not None:
             try:
@@ -450,9 +459,13 @@ class Api:
         saving = server._BATCH_OWN_FOLDER.set(own)
         leaving = server._BATCH_LEAVE_OUT.set(_leave_out(only, before))
         stopping = server._STOP.set(self._stop)
+        trying = server._BATCH_TRIAL.set(None)
         try:
+            if tried is not None:
+                server._BATCH_TRIAL.set((self._new_trial(), set(tried)))
             reply = self._call("batch_process", args)
         finally:
+            server._BATCH_TRIAL.reset(trying)
             server._STOP.reset(stopping)
             server._BATCH_LEAVE_OUT.reset(leaving)
             server._BATCH_OWN_FOLDER.reset(saving)
@@ -463,6 +476,9 @@ class Api:
         if "error" in reply:                     # said as the app's screen says it
             for server_said, app_says in WORKFLOW_WORDS:
                 reply["error"] = reply["error"].replace(server_said, app_says)
+        elif tried is not None:      # nothing was saved in the workflow's own place
+            if not reply["result"]["files"]:
+                return {"error": "It has been tried on every PDF chosen"}
         elif before is not None:
             before.finish(reply["result"]["files"])
             reply["result"]["files"] += before.left_out
@@ -471,6 +487,14 @@ class Api:
             return {"error": "The PDFs to try again aren't among those chosen now: click Run "
                              "workflow instead"}
         return reply
+
+    def _new_trial(self) -> Path:
+        """An empty folder, private to the user, for a trial's result; the last one goes."""
+        if self._trial is not None:
+            self._trial.cleanup()
+        self._trial = tempfile.TemporaryDirectory(prefix="paperboy-try-",
+                                                  ignore_cleanup_errors=True)
+        return Path(self._trial.name).resolve()
 
     def _fingerprinted(self, steps) -> list:
         """Steps as they're compared with an earlier run's: every option, given or not,
@@ -779,7 +803,12 @@ class Api:
         from ..paths import require_input
         if not isinstance(path, str):
             raise PdfUserError("Choose a file")
-        return require_input(path, self._settings)
+        settings = self._settings
+        if self._trial is not None:       # what "Try it" made is outside PAPERBOY_ROOT
+            made = Path(self._trial.name).resolve()
+            if made in Path(path).parents:
+                settings = dataclasses.replace(settings, root=made)
+        return require_input(path, settings)
 
 
 def _leave_out(only: list[str] | None, before: done.Run | None):

@@ -2148,6 +2148,53 @@ def test_a_retry_that_cannot_run_keeps_the_results_shown(app, tmp_path):
     assert app.locator(".workflow-files tr").count() == 2                 # heading and a.pdf
 
 
+def test_trying_a_workflow_shows_a_page_before_and_after_and_saves_nothing(app, tmp_path):
+    folder = tmp_path / "in"
+    pdfs(folder, "a.pdf", "b.pdf")
+    show(app, "batch_process")
+    app.api.picks.append(str(folder))
+    field(app, "folder").locator("button").click()
+    add_step(app, "add_watermark").locator("[data-field=text] input").fill("DRAFT")
+    app.click("[data-try]")
+    app.wait_for_selector("[data-trial]", timeout=60_000)
+    assert app.inner_text("[data-trial] h2") == "Tried on a.pdf"
+    app.wait_for_selector(".trial figure:nth-child(1) img:not([hidden])")
+    app.wait_for_selector(".trial figure:nth-child(2) img:not([hidden])")
+    pictures = app.eval_on_selector_all(".trial img", "all => all.map((i) => i.src)")
+    assert len(set(pictures)) == 2                                    # the stamp shows
+    assert "nothing was saved in your folder" in app.inner_text("[data-trial]")
+    assert not (folder / "processed").exists()
+    app.click("[data-trial] button:has-text('Open the copy')")
+    assert app.api.shown[-1][0] == "open" and app.api.shown[-1][1].endswith("a.pdf")
+    app.click("[data-try-next]")
+    app.wait_for_selector("[data-trial] h2:has-text('b.pdf')", timeout=60_000)
+    app.click("[data-try-next]")
+    app.wait_for_selector(".status .callout.bad:has-text('tried on every PDF')")
+    assert run(app).startswith("2 of 2 PDFs done")                    # and then for real
+
+
+def test_a_try_that_fails_or_finds_nothing_says_so(app, tmp_path):
+    scan(tmp_path / "in" / "a.pdf", "Dear Sam", None)
+    (tmp_path / "in" / "b.pdf").write_bytes(b"not a PDF")
+    show(app, "batch_process")
+    app.api.picks.append(str(tmp_path / "in"))
+    field(app, "folder").locator("button").click()
+    add_step(app, "redact_pdf").locator("[data-field=texts] textarea").fill("Priya")
+    app.click("[data-try]")
+    app.wait_for_selector("[data-trial].warn", timeout=60_000)
+    said = app.inner_text("[data-trial]")
+    assert "a.pdf: no copy was made" in said and "Page 2 has no text to search" in said
+    app.click("[data-try-next]")
+    app.wait_for_selector("[data-trial].bad")
+    assert "b.pdf: it failed" in app.inner_text("[data-trial]")
+    assert "Could not open PDF" in app.inner_text("[data-trial]")
+
+
+def test_only_a_workflow_can_be_tried(app):
+    show(app, "optimize_pdf")
+    assert app.locator("[data-try]").count() == 0
+
+
 def test_a_finished_workflows_progress_says_it_is_finishing(app, tmp_path):
     show(app, "batch_process")
     drop(app, *pdfs(tmp_path, "a.pdf"))
