@@ -2461,13 +2461,30 @@ def _result_name(src: Path, pattern: str | None) -> str:
     return name
 
 
-def _batch_jobs(folder, input_paths, recursive: bool, output_dir, replace: bool,
-                name_pattern: str | None = None) -> tuple[Path, list[tuple[Path, Path]]]:
-    """Check a batch before anything runs: its output folder, and each PDF with where
-    its result goes, at the same place under the output folder as under the folder the
-    PDFs came from. No output may be an input, or the same as another, or (unless
-    overwriting) exist already."""
-    pattern = _name_pattern(name_pattern)
+def _outside(files: list[Path], base: Path, folder: Path) -> list[Path]:
+    """The files under *base* that aren't in *folder*, however its name is spelled: on a
+    Mac "Processed" is the same folder as "processed"."""
+    try:
+        there = os.stat(folder)
+    except OSError:                        # there is none: nothing is in it
+        return files
+    known: dict[Path, bool] = {}
+
+    def within(d: Path) -> bool:
+        if d not in known:
+            try:
+                same = os.path.samestat(os.stat(d), there)
+            except OSError:
+                same = d == folder
+            known[d] = same or (d != base and d != d.parent and within(d.parent))
+        return known[d]
+    return [f for f in files if not within(f.parent)]
+
+
+def _batch_sources(folder, input_paths, recursive: bool, output_dir
+                   ) -> tuple[Path, Path, list[Path]]:
+    """The folder a batch's PDFs came from, the one its results go in, and the PDFs: those
+    of a folder less the results already in it."""
     base, files = _batch_files(folder, input_paths, recursive)
     try:
         shared = resolve(str(base / BATCH_FOLDER), SETTINGS)
@@ -2486,11 +2503,22 @@ def _batch_jobs(folder, input_paths, recursive: bool, output_dir, replace: bool,
         # inside "processed", everyone else's there.
         results = shared if shared and _inside(dest, shared) else dest
         if _inside(results, base):
-            files = [f for f in files if not _inside(f, results)]
-        if not files:
-            raise PdfUserError(f"No PDFs to process in {base}"
-                               + ("" if recursive else " (recursive=true includes its "
-                                  "subfolders)"))
+            files = _outside(files, base, results)
+    return base, dest, files
+
+
+def _batch_jobs(folder, input_paths, recursive: bool, output_dir, replace: bool,
+                name_pattern: str | None = None) -> tuple[Path, list[tuple[Path, Path]]]:
+    """Check a batch before anything runs: its output folder, and each PDF with where
+    its result goes, at the same place under the output folder as under the folder the
+    PDFs came from. No output may be an input, or the same as another, or (unless
+    overwriting) exist already."""
+    pattern = _name_pattern(name_pattern)
+    base, dest, files = _batch_sources(folder, input_paths, recursive, output_dir)
+    if not files:
+        raise PdfUserError(f"No PDFs to process in {base}"
+                           + ("" if recursive else " (recursive=true includes its "
+                              "subfolders)"))
     # Resolved, so a link at an output's place can't redirect it.
     planned = [(f, resolve(str(dest / f.relative_to(base).with_name(
         _result_name(f, pattern))), SETTINGS)) for f in files]

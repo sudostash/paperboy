@@ -2407,6 +2407,54 @@ def test_a_workflow_redacts_the_kinds_of_personal_data_ticked(app, tmp_path):
     assert ticked == ["email"]
 
 
+def test_a_watched_folder_runs_pdfs_as_they_are_added(app, tmp_path, monkeypatch):
+    monkeypatch.setattr(app.api._watcher, "_every", 0.05)
+    monkeypatch.setattr(app.api._watcher, "_quiet", 0.1)
+    folder = tmp_path / "in"
+    folder.mkdir()
+    app.api.save_workflow("Small", [{"tool": "optimize_pdf"}], {"folder": str(folder)})
+    app.api.save_workflow("Over", [{"tool": "optimize_pdf"}],
+                          {"folder": str(folder), "overwrite": True})
+    open_saved(app)
+    assert card(app, "Over").locator("[data-watch]").count() == 0       # it replaces files
+    small = card(app, "Small")
+    assert small.locator("[data-watch]").inner_text() == "Watch folder"
+    small.locator("[data-watch]").click()
+    app.wait_for_selector(".watching")
+    assert "while Paperboy is open" in small.inner_text()
+    assert app.inner_text("#menu [data-view=saved]") == "My workflows (watching 1)"
+    pdfs(folder, "jan.pdf")
+    app.wait_for_selector(".watching:has-text('1 of 1 new PDF done')", timeout=20_000)
+    small.locator("summary").click()
+    assert small.locator("tr[data-status=done]").count() == 1
+    assert small.locator("[data-again]").count() == 0
+    (folder / "bad.pdf").write_bytes(b"not a PDF")
+    app.wait_for_selector("[data-unfinished]:has-text('Waiting for bad.pdf')", timeout=20_000)
+    (folder / "bad.pdf").write_bytes(b"not a PDF %%EOF")
+    app.wait_for_selector(".watching:has-text('1 of 2 new PDFs done')", timeout=20_000)
+    assert small.locator("details[open]").count() == 1                  # it stays open
+    show(app, "merge_pdfs")
+    assert "(watching 1)" in app.inner_text("#menu [data-view=saved]")  # wherever the user is
+    open_saved(app)
+    assert "1 of 2 new PDFs done" in card(app, "Small").inner_text()
+    card(app, "Small").locator("[data-watch]").click()
+    app.wait_for_selector(".watching", state="detached")
+    assert app.inner_text("#menu [data-view=saved]") == "My workflows"
+    assert app.api.watching() == {}
+
+
+def test_a_folder_that_cant_be_watched_says_why(app, tmp_path):
+    folder = tmp_path / "in"
+    folder.mkdir()
+    app.api.save_workflow("Small", [{"tool": "optimize_pdf"}], {"folder": str(folder)})
+    open_saved(app)
+    folder.rmdir()
+    card(app, "Small").locator("[data-watch]").click()
+    app.wait_for_selector("[data-watch-status] .bad")
+    assert "Not a folder" in card(app, "Small").inner_text()
+    assert card(app, "Small").locator("[data-watch]").inner_text() == "Watch folder"
+
+
 def test_saving_needs_steps_and_a_name(app):
     show(app, "batch_process")
     app.click("[data-save]")

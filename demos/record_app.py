@@ -306,6 +306,18 @@ def play(page, folder: Path, pause: float) -> None:
     film.point(".workflow-files")
     film.wait(3)
 
+    # The folder watched: a PDF put there is run by itself.
+    film.click("#menu button[data-view=saved]")
+    film.click("[data-watch]")
+    page.wait_for_selector(".watching")
+    film.wait(2)
+    demo_pdfs.build(["brochure.pdf"], folder / "To send")
+    page.wait_for_selector(".watching:has-text('new PDF done')", timeout=60_000)
+    film.click("[data-watch-status] summary")
+    film.point("[data-watch-status] .workflow-files")
+    film.wait(3)
+    film.click("[data-watch]")
+
     # A name and personal data redacted from every PDF of a folder: one has them, one
     # doesn't (no matches, and no copy), and one is a scan, whose words can't be searched,
     # so it says so.

@@ -167,8 +167,8 @@ report's pages rearranged on their pictures, a proposal stamped DRAFT, a custome
 name, signature and phone number redacted by boxing them on the pages, a bank
 statement's personal details found and redacted, its address left as it was, a copy
 that forbids changes flagged as soon as it's chosen, and a folder of PDFs run through a
-workflow of three steps at once, which is then saved by name and run again from the
-list.
+workflow of three steps at once, which is then saved by name, run again from the list and
+left watching its folder.
 
 - **What's in it:** 55 of the tools, in nine groups (Workflows, Create, Combine &
   split, Pages, Edit, Protect & privacy, Read & export, Fix & archive, Inspect), with a
@@ -235,6 +235,15 @@ list.
   words to redact, so treat it as you would the document. Up to 100 can be saved; a
   file in that folder that isn't a workflow this version can read is left alone and
   counted on the list.
+- **Watch a folder:** on a saved workflow's card, **Watch folder** runs it on each PDF you
+  add to its folder, with no more clicks, and lists what it did there. A PDF is run once it
+  hasn't changed for 6 seconds and has its end, so one still being copied isn't read half
+  written; one that stays unfinished is named on the card. It does what **Run now** does: only PDFs the workflow hasn't done, and never over
+  a file that's already there; one that fails is tried again only when it changes. The first
+  look runs whatever is waiting in the folder. It's off until you turn it on, works only
+  while Paperboy is open, and is off again when you next open it. A workflow that replaces
+  files, needs a password typed or uses a picture can't be watched, nor can two whose results
+  would go round between their folders without end.
 - **Review personal data:** drop a PDF (a bank statement, say) and click **Find personal
   data**. Email addresses, phone and card numbers, IBANs, social security and National
   Insurance numbers and dates of birth are found, plus any names, addresses or account

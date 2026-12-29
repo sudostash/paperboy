@@ -7,6 +7,13 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Watch folder**, for saved workflows in the app: PDFs added to the workflow's folder are
+  run through it on their own, once they've been left alone for 6 seconds and are complete,
+  and listed on its card. It is
+  off until you turn it on, and ends when Paperboy closes. It does what **Run now** does:
+  only PDFs the workflow hasn't done, never over a file already there. One that fails is
+  tried again only when it changes. Not offered for a workflow that needs a password typed
+  or uses a picture, or that replaces files. New `Api.watch_workflow` and `Api.watching`.
 - Redact personal data automatically: `kinds` in `redact_pdf`, and **Personal data** in
   Redact and in a workflow's Redact step. Email addresses, phone and card numbers, IBANs,
   social security and National Insurance numbers and dates of birth are found as
