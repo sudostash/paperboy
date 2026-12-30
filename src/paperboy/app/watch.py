@@ -6,9 +6,9 @@ closing the app and opening it again (saved.py keeps that), until it's turned of
 go on.
 A PDF is run once it has been left alone for some seconds and has an end, so one still being
 copied or downloaded isn't read half-written, and it is run as "Run now" would run it: only
-if the workflow hasn't done it yet, and never over a file already there. One that failed, or
-in which nothing was found to redact, isn't tried again until it, or the workflow's steps,
-change (the Api keeps those too, for when the app next opens). When a run can't
+if the workflow hasn't done it yet, and never over a file already there. One that failed isn't
+tried again until it changes or the app next opens (what was wrong may be put right by
+then); one with nothing to redact, until it or the workflow's steps change. When a run can't
 start at all (its results folder can't be used, say), the PDFs are tried one by one, each
 again later.
 """
@@ -52,7 +52,8 @@ class Watcher:
 
     *look(id)* gives the PDFs a workflow would run on now, each with a mark that changes
     when the file does; *run(id, paths)* runs it on those and gives the Api's reply, with
-    "busy" set if it couldn't start because something else is running. Both raise
+    "busy" set if it couldn't start because something else is running, and a file's
+    "unsettled" set if it wasn't the same all through its run. Both raise
     Unwatchable to end the watch, or another PdfUserError to say what's wrong meanwhile.
     *ended(id)* is told of a watch that ended by itself.
     *whole(path)* says whether a PDF that has settled is all there."""
@@ -179,7 +180,8 @@ class Watcher:
             for f in rows:
                 if f["input"] not in w.seen or f["status"] == "not_run":
                     continue
-                w.tried[f["input"]] = w.seen[f["input"]][0]
+                if not f.get("unsettled"):    # it went, or changed, as it was run
+                    w.tried[f["input"]] = w.seen[f["input"]][0]
                 w.held.pop(f["input"], None)
                 if f.get("why") != "done":        # done before it was watched is no news
                     w.files.pop(f["input"], None)

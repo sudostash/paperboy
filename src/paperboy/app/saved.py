@@ -24,9 +24,9 @@ the app watches it again when it next opens. The copy of the app that watches a 
 holds a lock on that file, so two copies open at once don't both run the same PDFs: the
 system lets go of the lock when that copy closes, however it closes. (On Windows, or a disk
 without locks, there is none.) The file going is how one copy learns that another turned the
-watch off. "<id>.tried" has the PDFs a watch ran without a result to show for it (they
-failed, or had nothing to redact), as fingerprints, so they aren't run again each time the
-app opens; it goes when the watch is turned off.
+watch off. "<id>.tried" has the PDFs in which a watch found nothing to redact, as
+fingerprints, so they aren't searched again each time the app opens; it goes when the watch
+is turned off.
 
 Saves are one at a time within one app (a lock); two apps open on one folder at once
 could each save a workflow of the same name, shown twice, never a half-written file.
@@ -263,14 +263,6 @@ def _done(entries) -> dict[str, dict]:
             and _is_unsearched(e.get("unsearched"))}
 
 
-def _mode(path: Path) -> int:
-    """A file's type and mode, a link's own; 0 if there's nothing there."""
-    try:
-        return path.lstat().st_mode
-    except OSError:
-        return 0
-
-
 def _same_file(fd: int, path: Path) -> bool:
     """Whether an open file is still the one at *path*."""
     try:
@@ -474,9 +466,22 @@ class Store:
         return self._path(workflow_id).with_suffix(".watch")
 
     def watched(self) -> list[str]:
-        """The ids of the saved workflows whose folders were being watched."""
-        return [r["id"] for r in self.list()[0]
-                if stat.S_ISREG(_mode(self._watch_path(r["id"])))]
+        """The ids of the workflows whose folders were being watched, whether or not they
+        can be read just now."""
+        ids = []
+        try:
+            with os.scandir(self.directory) as entries:
+                for looked, entry in enumerate(entries, 1):
+                    if looked > MAX_SCANNED:
+                        break
+                    workflow_id, ext = os.path.splitext(entry.name)
+                    if (ext == ".watch" and _ID.fullmatch(workflow_id)
+                            and entry.is_file(follow_symlinks=False)
+                            and self.exists(workflow_id)):
+                        ids.append(workflow_id)
+        except OSError:                       # nothing saved yet, or it can't be listed
+            pass
+        return sorted(ids)
 
     def watch(self, workflow_id) -> None:
         """Keep that a workflow's folder is watched, by this copy of the app. Raises if
@@ -495,12 +500,12 @@ class Store:
         return self._path(workflow_id).with_suffix(".tried")
 
     def tried(self, workflow_id) -> dict[str, dict]:
-        """The PDFs its watch ran without a result, by a digest of each one's path: what
-        each was then ("source") and a digest of the steps ("steps")."""
+        """The PDFs its watch found nothing in, by a digest of each one's path: what each
+        was then ("source") and a digest of the steps ("steps")."""
         return _tried(self._entries(self._tried_path(workflow_id)))
 
     def note_tried(self, workflow_id, new: dict[str, dict]) -> None:
-        """Add to the PDFs its watch tried, while it's on."""
+        """Add to the PDFs its watch found nothing in, while it's on."""
         if self.holds(workflow_id):
             self._add(workflow_id, self._tried_path(workflow_id), self.tried, new)
 

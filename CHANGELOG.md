@@ -11,9 +11,9 @@ All notable changes to this project are documented here. The format follows
   watching**: it starts with the PDFs added while Paperboy was closed. A folder that can't be
   read when Paperboy opens (on a disk that isn't connected, say) is said on the card and
   looked at again. With two copies of Paperboy open, one watches for a workflow and the
-  other says so, taking over when the first closes. A PDF that failed, or had nothing to
-  redact, isn't run again when Paperboy opens unless it or the workflow's steps have
-  changed. Kept beside the saved workflow, with no file name, path or text.
+  other says so, taking over when the first closes. A PDF that failed is
+  tried once more when Paperboy opens; one with nothing to redact isn't, unless it or the
+  workflow's steps have changed. Kept beside the saved workflow, with no file name, path or text.
 - **Watch folder**, for saved workflows in the app: PDFs added to the workflow's folder are
   run through it on their own, once they've been left alone for 6 seconds and are complete,
   and listed on its card. It is

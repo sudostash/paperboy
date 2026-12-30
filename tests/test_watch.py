@@ -619,32 +619,73 @@ def test_turned_off_in_one_copy_its_off_in_the_other(api, folder, opened):
     assert api._saved.watched() == []
 
 
-def test_one_that_failed_isnt_run_again_each_time_the_app_opens(api, folder, opened):
+REDACT = [{"tool": "redact_pdf", "args": {"texts": ["Nobody Here"]}}]
+
+
+def fruitless(api, folder) -> str:
+    """A watched workflow that has found nothing to redact in the folder's PDF."""
+    wf = api.save_workflow("Names out", REDACT, {"folder": str(folder)})["saved"]["id"]
+    _make_pdf(folder / "none.pdf", 1)
+    api.watch_workflow(wf, True)
+    until(lambda: files(api, wf) == {"none.pdf": "no_matches"})
+    until(lambda: api._saved.tried(wf))
+    until(lambda: not api._watcher._watched[wf].tried)           # it has looked again since
+    return wf
+
+
+def test_one_with_nothing_to_redact_isnt_searched_each_time_the_app_opens(api, folder,
+                                                                          opened):
+    wf = fruitless(api, folder)
+    assert "none" not in (api._saved.directory / f"{wf}.tried").read_text()    # no names
+    again = opened(closing=api)
+    time.sleep(0.5)
+    assert files(again, wf) == {}
+    _make_pdf(folder / "none.pdf", 2)                            # it changed
+    until(lambda: files(again, wf) == {"none.pdf": "no_matches"})
+
+
+def test_one_that_failed_is_tried_once_more_when_the_app_opens(api, folder, opened):
     wf = kept(api, folder)
     (folder / "bad.pdf").write_bytes(b"not a PDF %%EOF")
     api.watch_workflow(wf, True)
     until(lambda: files(api, wf) == {"bad.pdf": "failed"})
-    until(lambda: api._saved.tried(wf))
-    assert "bad" not in (api._saved.directory / f"{wf}.tried").read_text()     # no names
     again = opened(closing=api)
-    _make_pdf(folder / "jan.pdf", 1)
-    until(lambda: files(again, wf) == {"jan.pdf": "done"})
-    _make_pdf(folder / "bad.pdf", 1)                             # it changed
-    until(lambda: files(again, wf) == {"jan.pdf": "done", "bad.pdf": "done"})
+    until(lambda: files(again, wf) == {"bad.pdf": "failed"})
+
+
+def test_pdfs_on_a_disk_that_went_as_they_were_run_are_run_when_its_back(api, folder,
+                                                                        monkeypatch):
+    for name in ("jan.pdf", "feb.pdf"):
+        _make_pdf(folder / name, 1)
+    wf = kept(api, folder)
+    going, finish = held_up(api, monkeypatch)
+    api.watch_workflow(wf, True)
+    assert going.wait(20)
+    away = folder.with_name("away")
+    real = server.batch_process
+
+    def gone(**kwargs):                                          # as the run is under way
+        got = {"folder": None, "output_dir": str(folder), "files": [
+            {"input": p, "status": "failed", "error": "File not found"} for p in (
+                str(folder / "jan.pdf"), str(folder / "feb.pdf"))]}
+        folder.rename(away)
+        return got
+    monkeypatch.setattr(A, "_checked", lambda tool: gone)
+    finish.set()
+    until(away.exists)
+    monkeypatch.setattr(A, "_checked", lambda tool: real)
+    until(lambda: api.watching()[wf]["error"])
+    away.rename(folder)
+    until(lambda: files(api, wf) == {"jan.pdf": "done", "feb.pdf": "done"})
 
 
 @pytest.mark.parametrize("again", ["steps", "off and on"])
-def test_one_that_failed_is_run_again_when_asked(api, folder, again):
-    wf = kept(api, folder)
-    (folder / "bad.pdf").write_bytes(b"not a PDF %%EOF")
-    api.watch_workflow(wf, True)
-    until(lambda: api._saved.tried(wf))
-    until(lambda: not api._watcher._watched[wf].tried)           # it has looked again since
+def test_one_with_nothing_to_redact_is_searched_again_when_asked(api, folder, again):
+    wf = fruitless(api, folder)
     runs, real = [], api._run
     api._run = lambda *a, **k: runs.append(a) or real(*a, **k)
     if again == "steps":
-        api.save_workflow("Numbered", [{"tool": "optimize_pdf"}], {"folder": str(folder)},
-                          replace=wf)
+        api.save_workflow("Names out", STEPS, {"folder": str(folder)}, replace=wf)
     else:
         api.watch_workflow(wf, False)
         api.watch_workflow(wf, True)
@@ -655,10 +696,23 @@ def test_what_was_tried_not_being_kept_is_no_failure(api, folder, monkeypatch):
     def full(*a):
         raise PdfUserError("disk full")
     monkeypatch.setattr(api._saved, "note_tried", full)
-    wf = kept(api, folder)
-    (folder / "bad.pdf").write_bytes(b"not a PDF %%EOF")
+    wf = api.save_workflow("Names out", REDACT, {"folder": str(folder)})["saved"]["id"]
+    _make_pdf(folder / "none.pdf", 1)
     api.watch_workflow(wf, True)
-    until(lambda: files(api, wf) == {"bad.pdf": "failed"})
+    until(lambda: files(api, wf) == {"none.pdf": "no_matches"})
+
+
+def test_a_workflow_that_cant_be_read_as_the_app_opens_is_watched_once_it_can(
+        api, folder, opened, monkeypatch):
+    wf = kept(api, folder)
+    api.watch_workflow(wf, True)
+    real = A.saved.Store.list
+    monkeypatch.setattr(A.saved.Store, "list", lambda self: ([], 0))
+    again = opened(closing=api)
+    until(lambda: "couldn't be read" in (again.watching()[wf]["error"] or ""))
+    monkeypatch.setattr(A.saved.Store, "list", real)
+    _make_pdf(folder / "jan.pdf", 1)
+    until(lambda: files(again, wf) == {"jan.pdf": "done"})
 
 
 def test_a_workflow_that_cant_be_read_for_a_moment_is_still_watched(api, folder, monkeypatch):
@@ -713,3 +767,16 @@ def test_two_that_would_feed_each_other_arent_watched_in_two_copies(api, folder,
     api.watch_workflow(first, True)
     other = opened()
     assert "without end" in other.watch_workflow(second["saved"]["id"], True)["error"]
+
+
+def test_one_refused_for_going_round_in_circles_leaves_the_other_watched(api, folder,
+                                                                         tmp_path):
+    out = tmp_path / "out"
+    out.mkdir()
+    first = kept(api, folder, output_dir=str(out))
+    second = api.save_workflow("Back", STEPS, {"folder": str(out), "output_dir": str(folder)})
+    api.watch_workflow(first, True)
+    marks, real = [], api._saved.watch
+    api._saved.watch = lambda i: marks.append(i) or real(i)
+    assert "without end" in api.watch_workflow(second["saved"]["id"], True)["error"]
+    assert marks == [] and api.watching()[first]["watching"]     # never kept, even briefly

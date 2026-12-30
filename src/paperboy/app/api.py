@@ -619,7 +619,8 @@ class Api:
                 "error": "It has stopped, but that couldn't be saved: Paperboy will watch the "
                          "folder again when it next opens"})}
         try:
-            self._saved.get(workflow_id)
+            # Before it's kept as watched: the others watched would see it, and end.
+            self._not_in_circles(workflow_id, self._watched(workflow_id))
             self._saved.watch(workflow_id)       # or another copy of the app has it
             try:
                 self._watcher.start(workflow_id)
@@ -687,7 +688,7 @@ class Api:
 
     def _waiting(self, workflow_id: str) -> dict[str, list[int]]:
         """The PDFs a watched workflow would run on, new or not, each with its size and
-        time of change; less those a watch has tried, as they are now, without a result."""
+        time of change; less those a watch has found nothing in, as they are now."""
         from ..paths import resolve
         server, wf = _server(), self._watched(workflow_id)
         if not self._saved.still_watched(workflow_id):
@@ -755,14 +756,20 @@ class Api:
         reply = self._run("batch_process", {**wf["options"], "steps": wf["steps"],
                                             "workflow": workflow_id, "only": paths},
                           watched=workflow_id)
-        fruitless = [f["input"] for f in reply.get("result", {"files": []})["files"]
-                     if f["status"] in ("failed", "no_matches") and before.get(f["input"])]
+        fruitless = []
+        for f in reply.get("result", {"files": []})["files"]:
+            if f["status"] not in ("failed", "no_matches"):
+                continue
+            if done.mark(Path(f["input"])) != before.get(f["input"]):
+                f["unsettled"] = True            # a disk disconnected, say: not the PDF's fault
+            elif f["status"] == "no_matches":
+                fruitless.append(f["input"])
         if fruitless:
             steps = done.digest(self._fingerprinted(wf["steps"]))
             try:
                 self._saved.note_tried(workflow_id, {
                     done.digest(p): {"source": before[p], "steps": steps} for p in fruitless})
-            except PdfUserError as exc:          # they're tried again when the app next opens
+            except PdfUserError as exc:          # they're run again when the app next opens
                 logger.warning("What a watch tried couldn't be kept: %s", exc)
         return reply
 

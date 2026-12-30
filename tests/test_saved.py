@@ -760,3 +760,10 @@ def test_a_workflow_that_cant_be_looked_at_isnt_taken_for_deleted(store, monkeyp
         raise PermissionError
     monkeypatch.setattr(Path, "lstat", lstat)
     assert store.exists(wf)
+
+
+def test_a_folder_full_of_other_files_isnt_searched_for_watches_for_ever(store, monkeypatch):
+    wf = store.save("Month end", STEPS)["id"]
+    store.watch(wf)
+    monkeypatch.setattr(S, "MAX_SCANNED", 0)
+    assert store.watched() == []
