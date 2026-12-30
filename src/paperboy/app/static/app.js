@@ -2296,7 +2296,8 @@
     if (result.not_run) said.push(`${result.not_run} not run`);
     const unsure = files.filter(isUnsure).length;
     // Of many, those to look at come first, and the rest are drawn when asked for.
-    const many = files.length > SHOWN_FILES;
+    // (A watched folder's list is short, and drawn again with each PDF: it stays whole.)
+    const many = files.length > SHOWN_FILES && !result.watched;
     const fine = (f) => !isUnsure(f) && (f.status === "done" || (f.status === "skipped" && f.why === "done"));
     const order = many ? [...files.filter((f) => !fine(f)), ...files.filter(fine)] : files;
     const row = (f) => h("tr", { "data-status": f.status },
@@ -2323,8 +2324,9 @@
         const next = body.children.length;
         body.append(...order.slice(next).map(row));
         more.remove();
-        const open = body.children[next].querySelector("button");
-        if (open) open.focus();
+        const first = body.children[next];
+        first.tabIndex = -1;                    // so that a row without a button takes the focus
+        (first.querySelector("button") || first).focus();
       } })) : null;
     return h("div", {},
       h("div", { class: `callout ${result.failed || result.not_run || stale || unsure || (result.no_matches && !result.done) ? "warn" : "good"}` },

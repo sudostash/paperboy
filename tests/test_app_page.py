@@ -3061,3 +3061,25 @@ def test_of_many_results_those_to_look_at_are_first_and_the_rest_on_request(app,
     assert app.locator("[data-more]").count() == 0
     assert app.evaluate("document.activeElement.getAttribute('aria-label')") == \
         "Open the result of 0097.pdf"
+    # A row with nothing to click takes the focus itself.
+    files[:] = [result(n, status="not_run", output=None) for n in range(150)]
+    app.click("button.primary")
+    app.wait_for_selector("[data-more]:has-text('100 of 150')")
+    app.click("[data-more] button")
+    assert app.evaluate("document.activeElement.innerText").startswith("0100.pdf")
+
+
+def test_a_watched_folders_list_is_drawn_whole(app, tmp_path):
+    build_and_save(app, tmp_path)
+    [wf] = kept(app)
+    files = [{"input": f"/x/{n:04}.pdf", "output": f"/y/{n:04}.pdf", "status": "done",
+              "error": None} for n in range(150)]
+    now = {wf["id"]: {"watching": True, "running": False, "error": None, "output_dir": "/y",
+                      "unfinished": [], "files": files}}
+    app.api.watch_workflow = lambda *a: now
+    app.api.watching = lambda: now
+    open_saved(app)
+    app.click("[data-watch]")
+    app.wait_for_selector(".watching:has-text('150 of 150')")
+    assert app.locator("[data-watch-status] tbody tr").count() == 150      # the newest too
+    assert app.locator("[data-watch-status] [data-more]").count() == 0

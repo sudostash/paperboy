@@ -50,7 +50,7 @@ from pydantic_core import to_jsonable_python
 from .. import __version__
 from ..config import Settings
 from ..errors import PdfUserError
-from . import catalog, done, notify, reviewer, saved, watch
+from . import awake, catalog, done, notify, reviewer, saved, watch
 
 logger = logging.getLogger("paperboy.app")
 
@@ -483,6 +483,7 @@ class Api:
             self._stop.clear()
             self._watch_running = watched
             self._reviewer = reviewer.Reviewer(reviewed, self._stop) if reviewed else None
+        self._ask_to_close(watched is None)
 
         def note(done: int, total: int, message: str) -> None:
             with self._lock:
@@ -497,11 +498,14 @@ class Api:
         trying = server._BATCH_TRIAL.set(None)
         reviewing = server._REVIEWER.set(self._reviewer)
         allowing = server._BATCH_LIMITS.set((MAX_PDFS, MAX_RUN_S))
+        keeping = server._BATCH_DONE.set(before.note if before and tried is None else None)
         try:
             if tried is not None:
                 server._BATCH_TRIAL.set((self._new_trial(), set(tried)))
-            reply = self._call("batch_process", args)
+            with awake.awake(not reviewed):      # one that asks may be left unanswered
+                reply = self._call("batch_process", args)
         finally:
+            server._BATCH_DONE.reset(keeping)
             server._BATCH_LIMITS.reset(allowing)
             server._REVIEWER.reset(reviewing)
             server._BATCH_TRIAL.reset(trying)
@@ -513,6 +517,7 @@ class Api:
             with self._lock:
                 self._progress = None
                 self._watch_running = self._reviewer = None
+            self._ask_to_close(False)
         if "error" in reply:                     # said as the app's screen says it
             reply["error"] = _in_app_words(reply["error"])
         elif tried is not None:      # nothing was saved in the workflow's own place
@@ -526,6 +531,12 @@ class Api:
             return {"error": "The PDFs to try again aren't among those chosen now: click Run "
                              "workflow instead"}
         return reply
+
+    def _ask_to_close(self, ask: bool) -> None:
+        """Whether closing the window asks first (window.CLOSING), as it does while a run
+        the user started is going. pywebview reads it as the window closes."""
+        if self._window is not None:
+            self._window.confirm_close = ask
 
     def _new_trial(self) -> Path:
         """An empty folder, private to the user, for a trial's result; the last one goes."""
@@ -735,13 +746,14 @@ class Api:
             self._watcher.resume(workflow_id)
 
     def _close(self) -> None:
-        """The window has closed: watch nothing more, though a tool the user started may
-        be finishing, so that another copy of the app can."""
+        """The window has closed: watch nothing more, so that another copy of the app can,
+        and end a workflow after the step it's on: nobody would see it, or could stop it.
+        (A single tool the user started may be finishing.)"""
         for workflow_id in self._watcher.state():
             self._watcher.stop(workflow_id)
         with self._lock:
-            if self._watch_running is not None or self._reviewer is not None:
-                self._stop.set()                 # nobody is left to ask
+            if self._progress is not None:
+                self._stop.set()
         self._saved.let_go()
 
     def _watch_no_more(self, workflow_id: str) -> bool:

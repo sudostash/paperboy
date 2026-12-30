@@ -20,6 +20,7 @@ import json
 import logging
 import os
 import stat
+import time
 from pathlib import Path
 
 from ..errors import PdfUserError
@@ -28,6 +29,7 @@ logger = logging.getLogger("paperboy.app")
 
 # Why a PDF wasn't run (see above).
 DONE, CHANGED, STEPS, OTHER = "done", "changed", "steps", "other"
+KEEP_EVERY_S = 5       # a run's results are kept this often as it goes (all are rewritten)
 MAX_PAGES = 100        # pages a redaction couldn't search, remembered for each result
 
 
@@ -55,6 +57,9 @@ class Run:
         self._before = store.done(workflow_id)
         self._sources: dict[str, dict | None] = {}
         self.left_out: list[dict] = []
+        self._noted: set[str] = set()
+        self._new: dict[str, dict] = {}              # noted, and not yet kept
+        self._kept_at = time.monotonic()
 
     def leave_out(self, src: Path, out: Path) -> bool:
         """Whether *src* isn't to be run, because its result *out* is there already."""
@@ -80,23 +85,41 @@ class Run:
             return CHANGED
         return DONE if was["steps"] == self._steps else STEPS
 
+    def note(self, f: dict) -> None:
+        """Take in one PDF's result as soon as it's saved, and keep what the run has done
+        so far every few seconds: the app may be closed, or the power go, before its end."""
+        self._take(f)
+        if time.monotonic() - self._kept_at >= KEEP_EVERY_S:
+            self._keep()
+
     def finish(self, files: list[dict]) -> None:
         """Keep what the run did, from its results. Failing to is no failure of the run:
         those PDFs then count as having some other file for a result."""
-        new = {}
         for f in files:
-            if f["status"] != "done":
-                continue
-            out = Path(f["output"])
-            key = digest(str(out))
-            source, result = self._sources.get(key), mark(out, follow=False)
-            if source and result:
-                new[key] = {**source, "result": result, "steps": self._steps,
-                            "unsearched": {
-                                "pages_without_text": f["pages_without_text"][:MAX_PAGES],
-                                "attachments_not_searched": f["attachments_not_searched"]}}
-        if new:
-            try:
-                self._store.note_done(self._id, new)
-            except PdfUserError as exc:
-                logger.warning("What a workflow did couldn't be kept: %s", exc)
+            if f["status"] == "done":
+                self._take(f)
+        self._keep()
+
+    def _take(self, f: dict) -> None:
+        out = Path(f["output"])
+        key = digest(str(out))
+        if key in self._noted:       # as it was when it was saved, whatever it is by now
+            return
+        source, result = self._sources.get(key), mark(out, follow=False)
+        if source and result:
+            self._noted.add(key)
+            self._new[key] = {**source, "result": result, "steps": self._steps,
+                              "unsearched": {
+                                  "pages_without_text": f["pages_without_text"][:MAX_PAGES],
+                                  "attachments_not_searched": f["attachments_not_searched"]}}
+
+    def _keep(self) -> None:
+        self._kept_at = time.monotonic()
+        if not self._new:
+            return
+        try:
+            self._store.note_done(self._id, self._new)
+        except PdfUserError as exc:                  # tried again with the next ones
+            logger.warning("What a workflow did couldn't be kept: %s", exc)
+        else:
+            self._new = {}

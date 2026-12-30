@@ -192,7 +192,11 @@ left watching its folder.
   says **No matches**, and gets no copy; if some of its pages are scans, it says which,
   because words in a picture can't be found (add **Make text searchable (OCR)** before the
   redaction). Up to 1,000 PDFs from a folder (or
-  100 picked one by one) and 20 steps at a time; Add a
+  100 picked one by one) and 20 steps at a time. For a long run, save the workflow first: what
+  it has done is kept as it goes, so if Paperboy or the computer stops part-way, **Run now**
+  carries on with the rest. A Mac is kept from going to sleep by itself during a run, unless
+  it stops to ask you what to redact; keep a laptop's lid open, and on Windows or Linux turn sleep off
+  yourself. Closing the window during a run asks first, then stops it. Add a
   password and Make it PDF/A must be the last step. What's drawn or read from one PDF
   (boxes to redact, a form's fields, personal data to review) can't be a step; a step
   can redact words, patterns and kinds of personal data, and removing a password uses the one under **More

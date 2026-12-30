@@ -400,6 +400,9 @@ _BATCH_OWN_FOLDER: ContextVar[str | None] = ContextVar("paperboy_batch_own_folde
 # Called with each PDF of a batch and where its result would go: true leaves it out. The
 # app sets it, for a saved workflow to run only what it hasn't done.
 _BATCH_LEAVE_OUT: ContextVar = ContextVar("paperboy_batch_leave_out", default=None)
+# Called with the result of each PDF a batch has done, as soon as it is saved: the app keeps
+# them, so that a long run that ends abruptly isn't forgotten.
+_BATCH_DONE: ContextVar = ContextVar("paperboy_batch_done", default=None)
 # (A folder, PDFs already tried): a batch runs on one PDF only, the first it would run
 # that isn't one of those, and saves its result in that folder (the app's "Try it").
 _BATCH_TRIAL: ContextVar[tuple[Path, set[str]] | None] = ContextVar("paperboy_batch_trial",
@@ -2674,7 +2677,7 @@ def batch_process(
         raise PdfUserError("The PDFs to process changed after the password was typed, and "
                            "it was given for those only; nothing was done. Run it again "
                            "to be asked for the new ones")
-    files, stopped = [], None
+    files, stopped, tell = [], None, _BATCH_DONE.get()
     limit = (_BATCH_LIMITS.get() or (0, BATCH_TIME_LIMIT_S))[1]
     deadline = _clock() + limit
     for i, (name, out) in enumerate(jobs):
@@ -2720,6 +2723,8 @@ def batch_process(
             files.append({"input": str(name), "output": str(out), "status": "done",
                           "error": None, "found_in": [], "elsewhere_unchecked": False,
                           "earlier_output": None, **_unsearched(ran["steps"]), **ran})
+            if tell is not None:
+                tell(files[-1])
             continue
         if stop_on_error and files[-1]["status"] == "failed":
             stopped = f"{_label(name)} failed (stop_on_error)"
