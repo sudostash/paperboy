@@ -2382,9 +2382,118 @@ def test_every_starters_options_reach_its_form(app, starter):
     [wf] = kept(app)
     assert [s["tool"] for s in wf["steps"]] == [s["tool"] for s in starter.steps]
     # As a run takes them (a form leaves out what's as the tool has it anyway).
+    from paperboy.app.api import _plain_steps
     runners = server._step_runners()
-    assert [server._step_args(1, s, runners) for s in wf["steps"]] == \
-        [server._step_args(1, s, runners) for s in starter.steps]
+    (got, asks), (wanted, should) = _plain_steps(wf["steps"]), _plain_steps(list(starter.steps))
+    assert [server._step_args(1, s, runners) for s in got] == \
+        [server._step_args(1, s, runners) for s in wanted]
+    assert asks == should
+
+
+def review_workflow(app, folder):
+    show(app, "batch_process")
+    app.api.picks.append(str(folder))
+    field(app, "folder").locator("button").click()
+    add_step(app, "redact_pdf")
+    app.check(".step [data-field=kinds] input[value=email]")
+    app.check(".step [data-field=review] input")
+    app.click("button.primary")
+
+
+def test_a_workflow_shows_each_item_before_its_redacted(app, tmp_path):
+    folder = tmp_path / "in"
+    scan(folder / "a.pdf", "Jordan Rivera, jo@example.com or help@example.com")
+    scan(folder / "b.pdf", "For Jordan Rivera")
+    review_workflow(app, folder)
+    app.wait_for_selector("[data-review] h2:has-text('a.pdf')")
+    panel = app.locator("[data-review]")
+    assert "2 items found; 2 to be removed." in panel.inner_text()
+    app.wait_for_selector("[data-review] .found")                  # marked on its page
+    assert app.locator("[data-review] .found").count() == 2
+    app.uncheck("[data-review] li:has-text('help@example.com') input")
+    app.click("[data-review-add]")                                 # nothing typed
+    app.fill("[data-review] input[type=text]", "Nobody")
+    app.click("[data-review-add]")
+    app.wait_for_selector("[data-review] .help:has-text(\"It isn't in the text\")")
+    app.fill("[data-review] input[type=text]", "jordan rivera")
+    app.press("[data-review] input[type=text]", "Enter")
+    app.wait_for_selector("[data-review] .help:has-text('Found in 1 more place')")
+    app.fill("[data-review] input[type=text]", "Jordan Rivera")
+    app.click("[data-review-add]")
+    app.wait_for_selector("[data-review] .help:has-text('already in the list')")
+    assert app.locator("[data-review] .found").count() == 3
+    assert app.inner_text("[data-review-go]") == "Remove 2 items and go on"
+    app.click("[data-review-go]")
+    app.wait_for_selector("[data-review] h2:has-text('b.pdf')")     # the name is found here
+    assert "1 item found; 1 to be removed." in panel.inner_text()
+    app.click("[data-review-skip]")
+    app.wait_for_selector(".status .callout")
+    text = app.inner_text(".status")
+    assert text.startswith("1 of 2 PDFs done, 1 with no matches")
+    assert "You kept everything that was found, so no copy was saved." in text
+    left = server.extract_text(str(folder / "processed" / "a.pdf"))["text"]
+    assert "help@example.com" in left and "jo@" not in left and "Jordan" not in left
+    assert not (folder / "processed" / "b.pdf").exists()
+
+
+def test_a_pdf_with_nothing_found_is_shown_so_a_name_can_be_added(app, tmp_path):
+    folder = tmp_path / "in"
+    scan(folder / "a.pdf", "For Jordan Rivera")
+    review_workflow(app, folder)
+    app.wait_for_selector("[data-review]:has-text('Nothing was found.')")
+    assert app.inner_text("[data-review-go]") == "Save no copy and go on"
+    app.fill("[data-review] input[type=text]", "Jordan Rivera")
+    app.click("[data-review-add]")
+    app.click("[data-review-go]:has-text('Remove 1 item and go on')")
+    app.wait_for_selector(".status .callout:has-text('1 of 1 PDF done')")
+
+
+def test_stop_or_leaving_the_screen_ends_a_review(app, tmp_path):
+    folder = tmp_path / "in"
+    scan(folder / "a.pdf", "jo@example.com")
+    review_workflow(app, folder)
+    app.wait_for_selector("[data-review]")
+    app.click("[data-stop]")
+    app.wait_for_selector(".status .callout:has-text('You stopped it')")
+    review_workflow(app, folder)
+    app.wait_for_selector("[data-review]")
+    show(app, "optimize_pdf")                                      # nobody is left to ask
+    app.wait_for_function(
+        "async () => (await window.pywebview.api.workflow_progress()) === null")
+    assert not (folder / "processed" / "a.pdf").exists()
+
+
+def test_a_review_that_cant_go_on_says_why(app, tmp_path):
+    folder = tmp_path / "in"
+    scan(folder / "a.pdf", "jo@example.com")
+    review_workflow(app, folder)
+    app.wait_for_selector("[data-review]")
+    app.evaluate("""() => {
+        const api = window.pywebview.api;
+        window.__done = api.workflow_review_done;
+        api.workflow_review_done = async () => ({ error: "No luck" });
+        api.workflow_review_add = async () => ({ error: "Not that" });
+    }""")
+    app.fill("[data-review] input[type=text]", "x")
+    app.click("[data-review-add]")
+    app.wait_for_selector("[data-review] .bad:has-text('Not that')")
+    app.click("[data-review-go]")
+    app.wait_for_selector("[data-review] .bad:has-text('No luck')")
+    app.evaluate("() => { window.pywebview.api.workflow_review_done = window.__done; }")
+    app.click("[data-review-go]")
+    app.wait_for_selector(".status .callout:has-text('1 of 1 PDF done')")
+
+
+def test_a_saved_workflow_that_asks_says_so_and_isnt_watched(app, tmp_path):
+    app.api.save_workflow("Asks", [{"tool": "redact_pdf", "args": {
+        "kinds": ["email"], "review": True}}], {"folder": str(tmp_path)})
+    open_saved(app)
+    card = app.locator("[data-saved=Asks]")
+    assert "Asks you what to redact in each PDF" in card.inner_text()
+    assert card.locator("[data-watch]").count() == 0 and card.locator("[data-run]").count() == 1
+    card.locator("[data-open]").click()
+    app.wait_for_selector(".step")
+    assert app.is_checked(".step [data-field=review] input")
 
 
 def test_a_workflow_redacts_the_kinds_of_personal_data_ticked(app, tmp_path):

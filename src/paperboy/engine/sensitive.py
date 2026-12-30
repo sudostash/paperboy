@@ -78,7 +78,16 @@ def detect(path: Path, settings: Settings, kinds: list[str] | None = None,
     with *snippets*, a JPEG of where each is on its page), the pages searched and
     those without text, and a digest of the file's bytes, which a review is bound to."""
     kinds, texts = _check(kinds, texts)
-    data = path.read_bytes()
+    return search(path.read_bytes(), settings, kinds, texts, [], pages, password,
+                  snippets=snippets)
+
+
+def search(data: bytes, settings: Settings, kinds: list[str], texts: list[str],
+           patterns: list[str], pages: str | None = None, password: str | None = None,
+           match_case: bool = False, whole_word: bool = False,
+           snippets: bool = False) -> dict:
+    """detect, for a file's bytes and for what redact_pdf looks for (all of it checked
+    already): the patterns' matches are of the kind "custom", as the texts' are."""
     deadline = time.monotonic() + REDACT_TIME_LIMIT_S
     with open_pdf(data, settings, password) as pdf:
         require_copy_permission(pdf, "finding personal data")
@@ -92,13 +101,14 @@ def detect(path: Path, settings: Settings, kinds: list[str] | None = None,
             raise PdfUserError(f"Pages {', '.join(map(str, heavy[:20]))} have too much "
                                "content to search safely; leave them out with pages")
         plain = _plain(pdf)
-    patterns = [PATTERN_OF[k] for k in kinds]
+    patterns = list(dict.fromkeys([*patterns, *(PATTERN_OF[k] for k in kinds)]))
     doc = _open(_flattened(plain, deadline))  # text in form fields and comments counts too
     try:
-        matches, without = _find(doc, targets, texts, patterns, False, False, deadline)
+        matches, without = _find(doc, targets, texts, patterns, match_case, whole_word,
+                                 deadline)
         found = []
         for index, source, text, rects in matches:
-            kind = "custom" if source in texts else SEARCHES[source]
+            kind = "custom" if source in texts else SEARCHES.get(source, "custom")
             if rects:
                 found.append({"kind": kind, "page": index + 1, "text": text,
                               "rects": [list(r) for r in rects]})

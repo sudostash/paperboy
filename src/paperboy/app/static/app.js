@@ -768,7 +768,8 @@
   // widget puts on page n; *setUp(n, frame)* readies a page's frame for it.
   const LETTER = 612 / 792;       // a page's shape (width / height) until one is shown
 
-  function pageView(password, { paint, setUp, label }) {
+  function pageView(password, { paint, setUp, label, load }) {
+    // *load(n)*: gets a page's picture, if not from the PDF's path.
     let file = null;                  // the PDF shown: {path, pages}
     let gen = 0;                      // the file or password changed: older replies are dropped
     let views = new Map();            // page → page_view reply, for this file and password
@@ -833,7 +834,7 @@
       loading = true;
       queue.sort((a, b) => Math.abs(a - current) - Math.abs(b - current));
       const n = queue.shift(), mine = gen;
-      const view = await api.page_view(file.path, n, password && password.get() || null)
+      const view = await (load ? load(n) : api.page_view(file.path, n, password && password.get() || null))
         .catch(() => ({ error: "Paperboy couldn't show this page" }));
       if (mine !== gen) return;        // a new file or password started its own
       views.set(n, view);
@@ -888,7 +889,7 @@
       queue = []; loading = false; views = new Map(); slots = [];
       if (file.pages) return lay(file.pages);
       pane.replaceChildren(h("p", { class: "muted pageview-note", text: "Showing the page…" }));
-      const view = await api.page_view(file.path, 1, password && password.get() || null)
+      const view = await (load ? load(1) : api.page_view(file.path, 1, password && password.get() || null))
         .catch(() => ({ error: "Paperboy couldn't show this page" }));
       if (mine !== gen) return;
       if (view.error) { pane.replaceChildren(h("p", { class: "error pageview-note", text: view.error })); return; }
@@ -1353,20 +1354,11 @@
     return base;
   }
 
-  // Review personal data's search and its results: Find asks Python to look (with the
-  // screen's kinds, texts and pages), then each item found is listed, ticked, and shown
-  // where it is on its page; clicking either unticks it. Sent: the search's token and
-  // the ids left ticked (Python keeps what was found, see api.py).
-  function findingsWidget(field, linked, password, built) {
-    const box = h("div", { class: "findings" });
-    const shell = fieldShell(field, box, null);
-    const asked = ["kinds", "texts", "pages"].map((n) => built.find((w) => w.field.name === n))
-      .filter(Boolean);
-    let search = null;                // {token, path, findings, ticked: Set of ids}
-    let looking = 0;                  // only the latest search counts
-
-    const status = h("p", { class: "find-status", role: "status" });
-    const find = h("button", { type: "button", class: "btn", text: "Find personal data", onclick: look });
+  // Items found in a PDF, listed with a box to tick and marked where they are on its pages;
+  // clicking either changes it. *counted()* is called after each change; *load*: see
+  // pageView. set(search) shows a search: {findings, ticked: Set of ids}, or null for none.
+  function foundItems(password, counted, load) {
+    let search = null;
     const all = h("button", { type: "button", class: "btn small", text: "Tick all",
                               onclick: () => tickAll(true) });
     const none = h("button", { type: "button", class: "btn small", text: "Untick all",
@@ -1391,21 +1383,7 @@
       const k = here.length;
       slot.label.textContent = k ? `Page ${n} · ${plural(k, "item")}` : `Page ${n}`;
     }
-    const pages = pageView(password, { paint, label: "The PDF's pages, with what was found marked" });
-
-    function counted() {
-      if (!search) return;
-      const n = search.findings.length, k = search.ticked.size;
-      tools.hidden = !n;
-      status.className = "find-status";
-      const w = search.without;
-      const scans = !w.length ? ""
-        : w.length === 1 ? ` Page ${w[0]} has no text to search (a scan): make its text searchable first.`
-        : ` Pages ${w.join(", ")} have no text to search (scans): make their text searchable first.`;
-      status.textContent = (!n ? "Nothing was found." + (w.length ? "" : " Add names, addresses or " +
-                                 "account numbers under \"Also look for\" to find those too.")
-                               : `${plural(n, "item")} found; ${k} to be removed.`) + scans;
-    }
+    const pages = pageView(password, { paint, load, label: "The PDF's pages, with what was found marked" });
 
     function tick(id, on) {
       if (on) search.ticked.add(id); else search.ticked.delete(id);
@@ -1438,16 +1416,53 @@
       }));
     }
 
+    return { list, tools, pages, set(found) {
+      search = found;
+      if (search) listed(); else list.replaceChildren();
+      pages.repaintAll();
+    } };
+  }
+
+  // Review personal data's search and its results: Find asks Python to look (with the
+  // screen's kinds, texts and pages), then each item found is listed, ticked, and shown
+  // where it is on its page; clicking either unticks it. Sent: the search's token and
+  // the ids left ticked (Python keeps what was found, see api.py).
+  function findingsWidget(field, linked, password, built) {
+    const box = h("div", { class: "findings" });
+    const shell = fieldShell(field, box, null);
+    const asked = ["kinds", "texts", "pages"].map((n) => built.find((w) => w.field.name === n))
+      .filter(Boolean);
+    let search = null;                // {token, path, findings, ticked: Set of ids}
+    let looking = 0;                  // only the latest search counts
+
+    const status = h("p", { class: "find-status", role: "status" });
+    const find = h("button", { type: "button", class: "btn", text: "Find personal data", onclick: look });
+    const items = foundItems(password, counted);
+    const { list, tools, pages } = items;
+
+    function counted() {
+      if (!search) return;
+      const n = search.findings.length, k = search.ticked.size;
+      tools.hidden = !n;
+      status.className = "find-status";
+      const w = search.without;
+      const scans = !w.length ? ""
+        : w.length === 1 ? ` Page ${w[0]} has no text to search (a scan): make its text searchable first.`
+        : ` Pages ${w.join(", ")} have no text to search (scans): make their text searchable first.`;
+      status.textContent = (!n ? "Nothing was found." + (w.length ? "" : " Add names, addresses or " +
+                                 "account numbers under \"Also look for\" to find those too.")
+                               : `${plural(n, "item")} found; ${k} to be removed.`) + scans;
+    }
+
     function forget(why) {
       // What was found no longer holds (another file, password or search): find again.
       looking++;
       search = null;
-      list.replaceChildren();
+      items.set(null);
       tools.hidden = true;
       status.className = "find-status";
       status.textContent = why || "";
       find.disabled = false;
-      pages.repaintAll();
     }
 
     async function look() {
@@ -1472,9 +1487,8 @@
       const r = reply.result;
       search = { token: r.review, path: f.path, findings: r.findings,
                  ticked: new Set(r.findings.map((x) => x.id)), without: r.pages_without_text || [] };
-      listed();
+      items.set(search);
       counted();
-      pages.repaintAll();
       if (r.findings.length) pages.go(r.findings[0].page);
     }
 
@@ -1939,7 +1953,7 @@
     }
     // One that can run by itself, and replaces nothing, can watch its folder; one that
     // stopped by itself says why.
-    const [watch, watchStatus] = wf.quick && !wf.options.overwrite || watched[wf.id] ? watchWidget(wf) : [null, null];
+    const [watch, watchStatus] = wf.quick && !wf.options.overwrite && !wf.reviews || watched[wf.id] ? watchWidget(wf) : [null, null];
     const buttons = [
       !wf.problem && wf.quick ? h("button", { type: "button", class: "btn primary small", "data-run": "",
                                               text: "Run now", "aria-label": `Run ${wf.name} now`,
@@ -1962,6 +1976,7 @@
                                          text: `Saves into ${wf.options.output_dir}${wf.options.overwrite ? ", replacing files already there: open it to run" : ""}` })
         : h("div", { class: "muted", "data-saves-into": "", text: `Saves into ${resultsFolder(wf)}` }),
       wf.options.name_pattern ? h("div", { class: "muted", text: `Names results ${wf.options.name_pattern}` }) : null,
+      wf.reviews ? h("div", { class: "muted", "data-reviews": "", text: "Asks you what to redact in each PDF, so it can't watch a folder" }) : null,
       note.textContent ? note : null),
       actions, watchStatus || "");
     return card;
@@ -2038,17 +2053,107 @@
       } });
     status.replaceChildren(h("div", { class: "working workflow" },
       h("span", { class: "spinner", "aria-hidden": "true" }), text, bar, stop));
-    let asking = false;
+    const review = h("div", { "aria-live": "off" });               // what a Redact step found, while it asks
+    status.append(review);
+    let asking = false, reviewing = null;
     return setInterval(async () => {
       if (asking) return;
       asking = true;
       const p = await api.workflow_progress().catch(() => null);
+      if (p && p.review && !text.isConnected) {
+        if (!p.stopping) await api.stop_workflow().catch(() => null);   // nobody is left to ask
+      } else if (p && p.review && p.review !== reviewing && !p.stopping) {
+        reviewing = p.review;
+        const panel = await reviewPanel(p.review, p.message).catch(() => null);
+        if (panel) { review.replaceChildren(panel); panel.focus(); panel.scrollIntoView({ block: "start" }); }
+        else reviewing = null;                 // asked for again at the next look
+      } else if (p && !p.review || p && p.stopping) {
+        reviewing = null;
+        review.replaceChildren();
+      }
       asking = false;
       if (!p || !p.total || !text.isConnected) return;
       text.textContent = p.stopping ? STOPPING : p.done < p.total ? p.message : "Finishing…";
       bar.max = p.total;
       bar.value = p.done;
     }, PROGRESS_EVERY_MS);
+  }
+
+  // What a workflow's Redact step found in the PDF it's on (Python's reviewer.py): the user
+  // unticks what should stay, adds what it doesn't recognise, and goes on.
+  async function reviewPanel(token, name) {
+    const reply = await api.workflow_review(token);
+    if (reply.error) return null;              // answered or stopped meanwhile
+    const r = reply.result;
+    const search = { findings: r.findings, ticked: new Set(r.findings.map((f) => f.id)) };
+    const status = h("p", { class: "find-status", role: "status" });
+    const items = foundItems(null, counted, (n) => api.workflow_review_page(token, n));
+    const wordId = id("review-word");
+    const word = h("input", { class: "input", id: wordId, type: "text", maxlength: "200", autocomplete: "off",
+                              placeholder: "A name, an address, an account number",
+                              onkeydown: (e) => { if (e.key === "Enter") { e.preventDefault(); add(); } } });
+    const addBtn = h("button", { type: "button", class: "btn", "data-review-add": "", text: "Find it too", onclick: add });
+    const said = h("div", { class: "help", role: "status" });
+    const keep = h("button", { type: "button", class: "btn", "data-review-skip": "", text: "Skip this PDF",
+                               title: "Remove nothing and save no copy of it", onclick: () => go([]) });
+    const goBtn = h("button", { type: "button", class: "btn primary", "data-review-go": "", onclick: () =>
+      go([...search.ticked].sort((a, b) => a - b)) });
+
+    function counted() {
+      const n = search.findings.length, k = search.ticked.size, w = r.pages_without_text;
+      items.tools.hidden = !n;
+      goBtn.textContent = k ? `Remove ${plural(k, "item")} and go on` : "Save no copy and go on";
+      keep.hidden = !k;
+      status.textContent = (r.more ? "Taking those out brought more to light. " : "") +
+        (n ? `${plural(n, "item")} found; ${k} to be removed.` : "Nothing was found.") +
+        (w.length ? ` ${w.length === 1 ? `Page ${w[0]} has` : `Pages ${w.slice(0, 10).join(", ")}${w.length > 10 ? " and more" : ""} have`} ` +
+                    "no text to search (a scan?)." : "");
+    }
+
+    function busy(on) { [word, addBtn, keep, goBtn].forEach((el) => { el.disabled = on; }); }
+
+    async function add() {
+      if (!word.value.trim()) { word.focus(); return; }
+      busy(true);
+      said.className = "help";
+      said.textContent = "Looking…";
+      const got = await api.workflow_review_add(token, word.value).catch(() => ({ error: "Paperboy couldn't look for it" }));
+      busy(false);
+      if (got.error) { said.className = "help bad"; said.textContent = got.error; word.focus(); return; }
+      const found = got.result.findings;
+      said.textContent = found.length ? `Found in ${plural(found.length, "more place")}. The PDFs after this one are searched for it too.`
+        : got.result.places ? "It's already in the list." : "It isn't in the text of the pages searched here. The PDFs after this one are searched for it too.";
+      for (const f of found) { search.findings.push(f); search.ticked.add(f.id); }
+      items.set(search);
+      counted();
+      if (found.length) { word.value = ""; items.pages.go(found[0].page); }
+      word.focus();
+    }
+
+    async function go(approved) {
+      busy(true);
+      const got = await api.workflow_review_done(token, approved).catch(() => ({ error: "Paperboy couldn't go on" }));
+      if (got.error) { busy(false); said.className = "help bad"; said.textContent = got.error; }
+      else panel.replaceChildren(h("p", { class: "muted", text: "Going on…" }));
+    }
+
+    const panel = h("section", { class: "card findings", "data-review": "", tabindex: "-1", "aria-label": `Check what goes from ${name}` },
+      h("h2", { text: `Check what goes from ${name.replace(/^\d+ of \d+: /, "")}` }),
+      h("p", { class: "muted", text: "Untick what should stay. What you remove also goes from the PDF's title, " +
+        "bookmarks, comments and form values, with anything else of these kinds there. Leaving this screen stops the workflow." }),
+      h("div", { class: "find-bar" }, status), items.tools, items.list,
+      h("div", { class: "field" }, h("label", { class: "label", for: wordId, text: "Remove something else too" }),
+        h("div", { class: "row" }, word, addBtn), said),
+      h("div", { class: "area-bar" }, items.pages.where), items.pages.pane,
+      h("div", { class: "actions" }, keep, goBtn));
+    items.set(search);
+    counted();
+    // Once it's on the screen, where the pages can be measured.
+    requestAnimationFrame(() => {
+      items.pages.show({ path: token, pages: null });
+      if (r.findings.length) items.pages.go(r.findings[0].page);
+    });
+    return panel;
   }
 
   // --- results --------------------------------------------------------------------------
@@ -2128,6 +2233,10 @@
 
   // A PDF a redaction found nothing in, and which step that was.
   function noMatches(f) {
+    if ((f.error || "").includes("You kept everything that was found")) {
+      return "You kept everything that was found, so no copy was saved." +
+             (f.earlier_output ? " The copy from an earlier run is still there, as it was." : "");
+    }
     const step = /^Step (\d+)/.exec(f.error || "");
     return `No matches for step ${step ? step[1] : 1}: what it looks for isn't in the text of the pages ` +
            "it searched, so no copy was saved." +

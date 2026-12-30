@@ -568,8 +568,9 @@ def _matches_in_annotations(pdf: pikepdf.Pdf, literal: list, patterns: list[str]
 
 
 def _scrub(pdf: pikepdf.Pdf, texts: list[str], patterns: list[str], match_case: bool,
-           whole_word: bool, deadline: float) -> tuple[list[str], int]:
-    """Replace the text found in strings and XMP metadata anywhere in the document.
+           whole_word: bool, deadline: float, keep=frozenset()) -> tuple[list[str], int]:
+    """Replace the text found in strings and XMP metadata anywhere in the document, less
+    the patterns' matches in *keep* (case-folded, with single spaces).
     Returns where it was found, and how many attachments (which can't be searched)
     the document has."""
     literal = [_literal(t, match_case, whole_word) for t in texts]
@@ -614,6 +615,8 @@ def _scrub(pdf: pikepdf.Pdf, texts: list[str], patterns: list[str], match_case: 
                                "patterns against")
         raw, unescaped = [0] * len(streams), [0] * len(streams)
         for t, p, start, end in _run_patterns(patterns, strings, not match_case, deadline):
+            if keep and " ".join(strings[t][start:end].split()).casefold() in keep:
+                continue
             if t < len(entries) and patterns[p] in SEARCHES \
                     and (date := _PDF_DATE.match(entries[t][-1])) and end <= date.end():
                 continue  # its digits can pass for a card number's
@@ -1253,6 +1256,7 @@ def _redact(
     data: bytes | None = None,
     located: dict[int, list[tuple]] | None = None,
     kinds: list[str] | None = None,
+    elsewhere: tuple[list[str], list[str], set[str]] | None = None,
     more: list | tuple = (),
     deadline: float = 0,
 ) -> RedactResult:
@@ -1260,7 +1264,9 @@ def _redact(
     file's bytes, when the caller has already read (and checked) them. *located*: areas
     of text already found, by page index, used as found (like matches, not clipped to
     the media box: text outside it is invisible but can still be read). *kinds*: kinds
-    of personal data to find and redact, all of them, as sensitive.py finds them. *more*:
+    of personal data to find and redact, all of them, as sensitive.py finds them.
+    *elsewhere*: with *located*, what to replace off the pages (see _scrub: its texts,
+    patterns and what to keep). *more*:
     matches an earlier try uncovered."""
     texts, patterns = _check_inputs(texts, patterns, fill, rasterize, dpi)
     patterns += [p for p in _kind_patterns(kinds) if p not in patterns]
@@ -1361,7 +1367,10 @@ def _redact(
                                                    "fields in the areas to redact")
             gone |= dropped
             places, attachments = (_scrub(pdf, texts, patterns, match_case, whole_word,
-                                          deadline) if texts or patterns else ([], 0))
+                                          deadline) if texts or patterns
+                                   else _scrub(pdf, *elsewhere[:2], match_case, whole_word,
+                                               deadline, elsewhere[2]) if elsewhere
+                                   else ([], 0))
             if report:  # read every rewritten page again, as a reader would
                 after = _plain(pdf)
                 check = _open(after)

@@ -727,11 +727,12 @@ STARTERS: tuple[Starter, ...] = (
             "doesn't redact what's on the pages.",
             ({"tool": "sanitize_pdf", "args": {"remove_comments": True}},
              {"tool": "optimize_pdf"})),
-    Starter("Remove personal data", "Redacts the email addresses, phone and card numbers, "
-            "IBANs, social security and National Insurance numbers and dates of birth it "
-            "finds, then takes out hidden data. Names and addresses aren't recognised: add "
-            "them to step 1 as words, and check the copies before sharing.",
-            ({"tool": "redact_pdf", "args": {"kinds": [k for k, _ in SENSITIVE]}},
+    Starter("Remove personal data", "Finds the email addresses, phone and card numbers, "
+            "IBANs, social security and National Insurance numbers and dates of birth in each "
+            "PDF and shows you them, redacts what you leave ticked, then takes out hidden data. "
+            "Names and addresses aren't recognised: add them as you check.",
+            ({"tool": "redact_pdf", "args": {"kinds": [k for k, _ in SENSITIVE],
+                                             "review": True}},
              {"tool": "sanitize_pdf", "args": {"remove_comments": True}})),
     Starter("Lock a filled-in form", "Fixes a form's answers into its pages, so nobody can "
             "change them, and takes out hidden data and comments. Boxes for signing in an app "
@@ -795,6 +796,16 @@ def to_json(screen: Screen, fn) -> dict:
             "fields": [_field_json(f, defaults) for f in screen.fields]}
 
 
+# Options a workflow's step has in the app and not in its tool: Api runs them itself.
+STEP_ONLY = {"redact_pdf": (toggle(
+    "review", "Let me check each item first", "The workflow stops at each PDF and shows you "
+    "what it found: untick what should stay, and add names or addresses it doesn't recognise. "
+    "A workflow that asks can't watch a folder."),)}
+STEP_HELP = {("redact_pdf", "kinds"): "Names and addresses aren't recognised: add them as "
+             "words. All that's found is removed without showing you each one, unless you tick "
+             "the box below."}
+
+
 def step_json(screen: Screen, fn, last: bool = False) -> dict:
     """A tool as a workflow's step: its screen's form, less what each PDF of the workflow
     supplies (see STEP_OWN, STEP_PER_FILE), with pages typed (there's no one PDF to show
@@ -802,6 +813,11 @@ def step_json(screen: Screen, fn, last: bool = False) -> dict:
     out = to_json(screen, fn)
     fields = [{**f, "grid": "", "of": ""} for f in out["fields"]
               if f["name"] not in STEP_OWN and f["kind"] not in STEP_PER_FILE]
+    for f in fields:
+        f["help"] = STEP_HELP.get((screen.tool, f["name"]), f["help"])
+    if screen.tool in STEP_ONLY:
+        after = [f["name"] for f in fields].index("kinds") + 1
+        fields[after:after] = [{**_field_json(f, {}), "of": ""} for f in STEP_ONLY[screen.tool]]
     # A step that can't run without the password (removing it) takes the workflow's.
     password = any(f.kind == "password" and f.required for f in screen.fields)
     return {"tool": out["tool"], "title": out["title"], "group": out["group"],
@@ -810,5 +826,5 @@ def step_json(screen: Screen, fn, last: bool = False) -> dict:
 
 
 __all__ = ["ACCEPT", "GRIDS", "GROUPS", "KINDS", "LEFT_OUT", "NOUNS", "SCREENS", "SKIPPED",
-           "STEP_LEFT_OUT", "STEP_OWN", "STEP_PER_FILE", "Field", "Screen", "by_tool",
+           "STEP_LEFT_OUT", "STEP_ONLY", "STEP_OWN", "STEP_PER_FILE", "Field", "Screen", "by_tool",
            "step_json", "to_json"]

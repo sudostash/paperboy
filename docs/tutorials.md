@@ -599,7 +599,10 @@ review of each item:
 > *"Redact the email addresses and card numbers in every PDF in statements."*
 
 In the app, that's the starter workflow *Remove personal data*, or **Personal data** in any
-Redact step. Check the copies before you share them: names and addresses aren't recognised,
+Redact step. With **Let me check each item first** ticked, as it is in the starter, the
+workflow stops at each PDF and shows you what it found: untick what should stay, add names or
+addresses with **Find it too**, then go on to the next. Without it, everything found is
+removed, so check the copies before you share them: names and addresses aren't recognised,
 and something written unusually can be missed.
 
 Good to know: names and postal addresses aren't recognised on their own, so ask your

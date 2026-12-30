@@ -405,6 +405,16 @@ _BATCH_TRIAL: ContextVar[tuple[Path, set[str]] | None] = ContextVar("paperboy_ba
                                                                     default=None)
 # An Event that stops a batch once it's set, before its next step (the app's Stop button).
 _STOP: ContextVar = ContextVar("paperboy_stop", default=None)
+# Who approves what a batch's redact_pdf steps remove, item by item (an engine Reviewer,
+# with the numbers of the *steps* it reviews and how long it has *waited* for the user, in
+# seconds). The app sets it; without it a step removes all it finds.
+_REVIEWER: ContextVar = ContextVar("paperboy_reviewer", default=None)
+
+
+def _clock() -> float:
+    """The time, for a batch's limits: it stands still while the user reviews."""
+    reviewer = _REVIEWER.get()
+    return time.monotonic() - (reviewer.waited if reviewer is not None else 0)
 
 
 def _report(ctx, done: int, total: int, message: str) -> None:
@@ -2300,18 +2310,25 @@ def _run_plan(src: Path, plan: list, out: Path, replace: bool, password: str | N
     with open_pdf(src, SETTINGS, password) as first:
         known_user = known_user_password(first, password)
     done, current, pw, result, changed = [], src, password, {}, False
-    deadline = time.monotonic() + PIPELINE_TIME_LIMIT_S
+    deadline = _clock() + PIPELINE_TIME_LIMIT_S
+    reviewer = _REVIEWER.get()
     token = KNOWN_USER_PASSWORD.set(known_user)
     try:
         with tempfile.TemporaryDirectory() as tmp:
             for n, (tool, args) in enumerate(plan, 1):
                 _check_stopped()
-                if n > 1 and time.monotonic() > deadline:
+                if n > 1 and _clock() > deadline:
                     raise PdfUserError(f"The pipeline took over {PIPELINE_TIME_LIMIT_S} s; "
                                        f"stopped before step {n} ({tool}), nothing saved")
                 made = Path(tmp) / f"step{n:02d}.pdf"
                 try:
-                    result = runners[tool](current, made, args, pw)
+                    if reviewer is not None and n in reviewer.steps:
+                        result = engine.redact_reviewed(
+                            current, made, SETTINGS, reviewer, password=pw, **args)
+                    else:
+                        result = runners[tool](current, made, args, pw)
+                except Stopped:
+                    raise
                 except PdfUserError as exc:
                     # The file a step read may be a temporary one; don't show where.
                     detail = re.sub(re.escape(tmp) + r"[^\s:'\"]*", "the PDF",
@@ -2646,9 +2663,9 @@ def batch_process(
                            "it was given for those only; nothing was done. Run it again "
                            "to be asked for the new ones")
     files, stopped = [], None
-    deadline = time.monotonic() + BATCH_TIME_LIMIT_S
+    deadline = _clock() + BATCH_TIME_LIMIT_S
     for i, (name, out) in enumerate(jobs):
-        if stopped is None and i and time.monotonic() > deadline:
+        if stopped is None and i and _clock() > deadline:
             stopped = f"The batch took over {BATCH_TIME_LIMIT_S // 60} minutes"
         if stopped is not None:
             files.append(_skipped(name, "not_run", None))
