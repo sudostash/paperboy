@@ -1820,6 +1820,7 @@
       h("h1", { text: "My workflows" }),
       h("p", { class: "summary", text: "Workflows you saved, to run again on a folder of PDFs without building them again." }),
       body,
+      reply && !reply.error && reply.workflows.length && reply.notify !== null ? notifyBox(reply.notify) : null,
       reply && reply.unreadable ? h("p", { class: "muted", text: reply.unreadable === 1
         ? "1 file in that folder couldn't be read as a workflow and was left as it is."
         : `${reply.unreadable} files in that folder couldn't be read as workflows and were left as they are.` }) : null,
@@ -1828,6 +1829,18 @@
     const main = document.getElementById("main");
     main.scrollTop = 0;
     main.focus({ preventScroll: true });
+  }
+
+  // Whether a watched folder's news is also shown as a notification by the system.
+  function notifyBox(on) {
+    const said = h("span", { class: "bad", role: "alert" });
+    const box = h("input", { type: "checkbox", id: "notify", checked: on, onchange: async () => {
+      const got = await api.notify_me(box.checked).catch(() => ({ error: "Paperboy couldn't save that" }));
+      said.textContent = got.error || "";
+      if (got.error) box.checked = !box.checked;
+    } });
+    return h("label", { class: "check", for: "notify", "data-notify": "" }, box,
+      h("span", { text: "Notify me when a watched folder’s new PDFs are done, or one fails" }), said);
   }
 
   // Workflows to start from (Python's catalog.STARTERS): opened filled in, not saved.

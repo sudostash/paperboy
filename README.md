@@ -245,7 +245,11 @@ left watching its folder.
   next open Paperboy it carries on, starting with the PDFs added while it was closed. It
   ends by itself, and says why on the card, if the workflow can no longer
   run on its own (you add a password to its steps, say). With two copies of Paperboy open on a Mac or Linux, only one of them
-  watches for a workflow. A workflow that replaces
+  watches for a workflow. **Notify me**, under the workflows, shows a notification when the
+  new PDFs are done, when one fails, and when a watch can't run or ends by itself. It's on
+  until you untick it. It gives the workflow's name and how many PDFs, not their names. On a Mac
+  the notification comes from Script Editor, so allow that under System Settings >
+  Notifications if none shows; on Linux it needs `notify-send`. A workflow that replaces
   files, needs a password typed or uses a picture can't be watched, nor can two whose results
   would go round between their folders without end.
 - **Review personal data:** drop a PDF (a bank statement, say) and click **Find personal

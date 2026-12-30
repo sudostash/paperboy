@@ -50,7 +50,7 @@ from pydantic_core import to_jsonable_python
 from .. import __version__
 from ..config import Settings
 from ..errors import PdfUserError
-from . import catalog, done, saved, watch
+from . import catalog, done, notify, saved, watch
 
 logger = logging.getLogger("paperboy.app")
 
@@ -154,7 +154,7 @@ class Api:
         self._stop = threading.Event()        # set to stop the running workflow
         self._saved = saved.Store(workflows or saved.default_dir())   # saved workflows
         self._watcher = watch.Watcher(self._waiting, self._run_watched, _whole,
-                                      ended=self._saved.watch_ended)
+                                      ended=self._saved.watch_ended, tell=self._notify)
         self._watch_running: str | None = None      # the watched workflow running now, if any
 
     # --- set up by the window -------------------------------------------------------
@@ -559,11 +559,12 @@ class Api:
     def saved_workflows(self) -> dict:
         """The workflows saved on this computer, by name, each as saved_workflow
         describes it; how many files in their folder weren't workflows (unreadable);
-        and the folder."""
+        the folder; and whether watches notify the user (None if nothing can here)."""
         records, unreadable = self._saved.list()
         known = self._steps()
         return {"workflows": [self._described(r, known) for r in records],
-                "unreadable": unreadable, "folder": str(self._saved.directory)}
+                "unreadable": unreadable, "folder": str(self._saved.directory),
+                "notify": self._saved.notifies() if notify.available() else None}
 
     @_own_page
     def save_workflow(self, name: str, steps: list, options: dict | None = None,
@@ -637,6 +638,27 @@ class Api:
         """The workflows whose folders are watched (see watch.Watcher.state)."""
         return self._watcher.state()
 
+    @_own_page
+    def notify_me(self, on: bool) -> dict:
+        """Show a notification of what a watched folder's workflow did, or don't.
+        {"notify": whether it does} or {"error": why that couldn't be saved}."""
+        try:
+            self._saved.notify(bool(on))
+        except PdfUserError as exc:
+            return {"error": str(exc)}
+        return {"notify": self._saved.notifies()}
+
+    def _notify(self, workflow_id: str, files: list[dict], problem: str | None) -> None:
+        """Notify the user of what a watch did. It names the workflow, not the PDFs: a
+        notification may be read by whoever is looking at the screen."""
+        if not self._saved.notifies():
+            return
+        try:
+            name = self._saved.get(workflow_id)["name"]
+        except PdfUserError:
+            name = "A watched folder"
+        notify.show(name, _news(files, problem, self._watcher.on(workflow_id)))
+
     def _resume_watching(self) -> None:
         """Watch again the folders that were watched when the app was last open."""
         for workflow_id in self._saved.watched():
@@ -692,7 +714,7 @@ class Api:
         from ..paths import resolve
         server, wf = _server(), self._watched(workflow_id)
         if not self._saved.still_watched(workflow_id):
-            raise watch.Unwatchable("Watching was turned off in another open copy of Paperboy")
+            raise watch.TurnedOff("Watching was turned off in another open copy of Paperboy")
         options = wf["options"]
         folder = resolve(options["folder"], self._settings)
         listing = server._LIST_ROOT.set(folder)
@@ -1043,6 +1065,33 @@ def _leave_out(only: list[str] | None, before: done.Run | None):
     wanted = set(only)
     return lambda src, out: (str(src) not in wanted
                              or before is not None and before.leave_out(src, out))
+
+
+def _news(files: list[dict], problem: str | None, watching: bool) -> str:
+    """What a watch did, in a notification's few words."""
+    def count(status: str) -> int:
+        return sum(f["status"] == status for f in files)
+    done_, failed, none = count("done"), count("failed"), count("no_matches")
+    said = []
+    if done_:
+        said.append(f"{done_} {'PDF' if done_ == 1 else 'PDFs'} done")
+    if failed:
+        said.append(f"{failed} failed" if done_ else
+                    f"{failed} {'PDF' if failed == 1 else 'PDFs'} failed")
+    if none:
+        said.append(f"nothing to redact in {none}")
+    text = ", ".join(said)
+    text = f"{text[:1].upper()}{text[1:]}. " if text else ""
+    unsearched = sum(bool(f.get("pages_without_text") or f.get("attachments_not_searched")
+                          or f.get("found_in") or f.get("elsewhere_unchecked"))
+                     for f in files)
+    if unsearched:
+        text += f"{unsearched} to check: words may be left in. "
+    if problem and watching:             # which may name a file: the card says it
+        text += "It couldn't run. " if not files else "It couldn't run on the rest. "
+    elif problem:
+        text += f"It has stopped watching. {problem}. "
+    return text + "See My workflows in Paperboy."
 
 
 def placement(box: list[float], rotation: int) -> list[float]:

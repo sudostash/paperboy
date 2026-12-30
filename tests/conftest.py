@@ -18,6 +18,16 @@ def _workflows_folder(tmp_path_factory, monkeypatch) -> Path:
     return folder
 
 
+@pytest.fixture(autouse=True)
+def notified(monkeypatch) -> list:
+    """The notifications shown: (about, message). None is really shown."""
+    from paperboy.app import notify
+    shown = []
+    monkeypatch.setattr(notify, "show", lambda about, message: shown.append((about, message)))
+    monkeypatch.setattr(notify, "available", lambda: True)
+    return shown
+
+
 @pytest.fixture
 def settings(tmp_path: Path) -> Settings:
     return Settings(

@@ -780,3 +780,152 @@ def test_one_refused_for_going_round_in_circles_leaves_the_other_watched(api, fo
     api._saved.watch = lambda i: marks.append(i) or real(i)
     assert "without end" in api.watch_workflow(second["saved"]["id"], True)["error"]
     assert marks == [] and api.watching()[first]["watching"]     # never kept, even briefly
+
+
+# --- telling what it did ----------------------------------------------------------------------
+
+
+@pytest.fixture
+def telling(watching):
+    def make(folder):
+        w = watching(folder)
+        w.told = []
+        w._tell = lambda i, files, problem: w.told.append(
+            ([f["input"] for f in files], problem))
+        return w
+    return make
+
+
+def test_pdfs_added_together_are_told_together(telling):
+    f = Folder(a=1)
+
+    def arriving(paths):                           # b is added while a is run
+        f.files["b"] = [1]
+        return {"result": {"output_dir": "/out", "files": [
+            {"input": p, "status": "done"} for p in paths]}}
+    f.reply = arriving
+    w = telling(f)
+    w.start("x")
+    until(lambda: w.told)
+    f.looked()
+    assert f.runs == [["a"], ["b"]] and w.told == [(["a", "b"], None)]
+
+
+def test_news_isnt_held_back_for_ever_by_pdfs_still_arriving(telling, monkeypatch):
+    f = Folder(a=1)
+    w = telling(f)
+    look, n = f.look, iter(range(10**9))
+
+    def arriving(i):
+        if f.runs:
+            f.files["growing"] = [next(n)]
+        return look(i)
+    f.look = w._look = arriving
+    w.start("x")
+    until(lambda: f.runs)
+    f.looked(5)
+    assert w.told in ([], [(["a"], None)])
+    monkeypatch.setattr(W, "NEWS_S", 0)
+    until(lambda: w.told == [(["a"], None)])
+
+
+def test_a_run_that_cant_start_is_told_once(telling, monkeypatch):
+    monkeypatch.setattr(W, "RETRY_S", (0.01, 0.01))
+    f = Folder(a=1)
+    f.reply = lambda paths: {"error": f"No room, try {len(f.runs)}"}
+    w = telling(f)
+    w.start("x")
+    until(lambda: len(f.runs) > 3)
+    assert w.told == [([], "No room, try 1")]
+    f.reply = None                                                # it's put right
+    until(lambda: len(w.told) == 2)
+    assert w.told[1] == (["a"], None)
+
+
+@pytest.mark.parametrize("why, told", [
+    (W.Unwatchable("It needs a password"), [([], "It needs a password")]),
+    (W.TurnedOff("Turned off elsewhere"), []),                    # they did it
+])
+def test_a_watch_that_ends_is_told_unless_the_user_ended_it(telling, why, told):
+    f = Folder()
+    w = telling(f)
+    w.start("x")
+    f.problem = why
+    until(lambda: not w.state()["x"]["watching"])
+    until(lambda: w._thread is None)
+    assert w.told == told
+
+
+def test_telling_failing_doesnt_end_the_watch(watching):
+    f = Folder(a=1)
+    w = watching(f)
+
+    def broken(*a):
+        raise RuntimeError
+    w._tell = broken
+    w.start("x")
+    until(lambda: f.runs)
+    f.files["b"] = [1]
+    until(lambda: len(f.runs) == 2)
+
+
+def test_the_user_is_notified_without_the_pdfs_names(api, folder, notified):
+    for name in ("jan.pdf", "feb.pdf"):
+        _make_pdf(folder / name, 1)
+    (folder / "secret.pdf").write_bytes(b"not a PDF %%EOF")
+    api.watch_workflow(kept(api, folder), True)
+    until(lambda: notified)
+    assert notified == [("Numbered", "2 PDFs done, 1 failed. See My workflows in Paperboy.")]
+
+
+def test_what_a_redaction_couldnt_do_is_in_the_notification(api, folder, notified):
+    fruitless(api, folder)
+    until(lambda: notified)
+    assert notified == [("Names out", "Nothing to redact in 1. See My workflows in Paperboy.")]
+
+
+def test_no_notification_once_they_are_turned_off(api, folder, notified, opened):
+    assert api.saved_workflows()["notify"] is True
+    assert api.notify_me(False) == {"notify": False}
+    assert api.saved_workflows()["notify"] is False and api.saved_workflows()["unreadable"] == 0
+    again = opened(closing=api)
+    wf = kept(again, folder)
+    _make_pdf(folder / "jan.pdf", 1)
+    again.watch_workflow(wf, True)
+    until(lambda: files(again, wf) == {"jan.pdf": "done"})
+    time.sleep(0.2)
+    assert notified == []
+    assert again.notify_me(True) == {"notify": True} == again.notify_me(True)
+
+
+def test_a_choice_that_cant_be_saved_says_so(api, monkeypatch):
+    api.notify_me(True)
+    monkeypatch.setattr(A.saved, "NOT_NOTIFIED", "x")
+    api._saved.directory.mkdir(parents=True)
+    (api._saved.directory / "x").mkdir()                          # can't be unlinked
+    assert "couldn't save" in api.notify_me(True)["error"]
+
+
+def test_where_nothing_can_notify_it_isnt_offered(api, monkeypatch):
+    monkeypatch.setattr(A.notify, "available", lambda: False)
+    assert api.saved_workflows()["notify"] is None
+
+
+def test_what_a_notification_says():
+    def said(*statuses, problem=None, watching=True, **more):
+        return A._news([{"status": s, **more} for s in statuses], problem, watching).replace(
+            " See My workflows in Paperboy.", "")
+    assert said("done") == "1 PDF done."
+    assert said("failed") == "1 PDF failed."
+    assert said("failed", "failed", "no_matches") == "2 PDFs failed, nothing to redact in 1."
+    assert said("done", pages_without_text=[2]) == (
+        "1 PDF done. 1 to check: words may be left in.")
+    assert said(problem="No room for /a/b.pdf") == "It couldn't run."
+    assert said("done", problem="No room") == "1 PDF done. It couldn't run on the rest."
+    assert said(problem="It needs a password", watching=False) == (
+        "It has stopped watching. It needs a password.")
+
+
+def test_a_deleted_workflows_last_news_has_no_name(api, notified):
+    api._notify("f" * 32, [{"status": "done"}], None)
+    assert notified[0][0] == "A watched folder"

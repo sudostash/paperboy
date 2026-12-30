@@ -67,6 +67,7 @@ MAX_DONE = 10_000          # results remembered for one workflow (the latest)
 MAX_DONE_BYTES = 16 * 1024 * 1024
 MAX_FOLDER_BYTES = 200     # a results folder's name (systems allow 255)
 MAX_SCANNED = 5000         # directory entries looked at when listing
+NOT_NOTIFIED = "no-notifications"
 ENV = "PAPERBOY_WORKFLOWS_DIR"   # puts them somewhere else (and keeps tests out of $HOME)
 _ID = re.compile(r"[0-9a-f]{32}")
 _DIGEST = _ID              # done.digest's, which are as long
@@ -595,6 +596,23 @@ class Store:
                 self.unwatch(workflow_id)
         except PdfUserError:
             pass
+
+    # --- whether to show notifications ------------------------------------------------
+
+    def notifies(self) -> bool:
+        """Whether the user is to be notified of what watches do: yes, unless they said not
+        to, which an empty file here keeps."""
+        return not os.path.lexists(self.directory / NOT_NOTIFIED)
+
+    def notify(self, on: bool) -> None:
+        if not on:
+            self._write(self.directory / NOT_NOTIFIED, b"")
+            return
+        try:
+            (self.directory / NOT_NOTIFIED).unlink(missing_ok=True)
+        except OSError:
+            raise PdfUserError("Paperboy couldn't save to its folder for workflows "
+                               f"({self.directory})") from None
 
     def let_go(self) -> None:
         """Stop holding what this copy watches, as the app closes: another copy may watch

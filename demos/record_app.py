@@ -74,6 +74,9 @@ class Picker(Api):
     def choose_folder(self):
         return self.picks.pop(0)
 
+    def _notify(self, *news):
+        """No notification on the screen of whoever records it."""
+
     def reveal(self, path):
         return True
 
@@ -337,6 +340,8 @@ def play(page, folder: Path, pause: float, api: Api) -> None:
     film.point("[data-watch-status] .workflow-files")
     film.wait(3)
     film.click("[data-watch]")
+    film.point("[data-notify]")                    # the system's notifications, which aren't filmed
+    film.wait(2)
 
     # A name and personal data redacted from every PDF of a folder: one has them, one
     # doesn't (no matches, and no copy), and one is a scan, whose words can't be searched,
