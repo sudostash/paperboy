@@ -591,6 +591,8 @@ def test_only_the_apps_page_is_answered(api, doc):
                  lambda: api.saved_workflows(),
                  lambda: api.save_workflow("x", [{"tool": "optimize_pdf"}]),
                  lambda: api.delete_workflow("a" * 32),
+                 lambda: api.workflow_to_share("a" * 32),
+                 lambda: api.share_workflow("a" * 32), lambda: api.open_shared_workflow(),
                  lambda: api.choose_files(), lambda: api.choose_save(),
                  lambda: api.choose_folder(), lambda: api.reveal(str(doc)),
                  lambda: api.open(str(doc)), lambda: api.update_check(),

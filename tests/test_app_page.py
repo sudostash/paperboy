@@ -3061,3 +3061,71 @@ def test_of_many_results_those_to_look_at_are_first_and_the_rest_on_request(app,
     assert app.locator("[data-more]").count() == 0
     assert app.evaluate("document.activeElement.getAttribute('aria-label')") == \
         "Open the result of 0097.pdf"
+
+
+# --- sharing workflows -----------------------------------------------------------------------
+
+
+def test_a_workflow_is_shared_as_a_file_and_opened_from_one(app, tmp_path):
+    build_and_save(app, tmp_path)
+    open_saved(app)
+    card(app, "Month end").locator("[data-share]").click()
+    panel = app.wait_for_selector("[data-share-panel]")
+    assert "Add watermark: DRAFT" in app.inner_text("[data-share-holds]")     # what was typed
+    assert "folders and passwords aren't in it" in panel.inner_text()
+    out = tmp_path / "given.paperboy"
+    app.api.picks.append(str(out))
+    app.click("[data-share-save]")
+    app.wait_for_selector("[data-share-panel] [role=status]:has-text('Saved as given.paperboy')")
+    app.click("[data-share-panel] [role=status] .link")
+    app.wait_for_function("true")
+    assert ("reveal", str(out.resolve())) in app.api.shown
+
+    app.api.picks.append([str(out)])
+    app.click("[data-open-shared]")
+    notice = app.wait_for_selector("[data-shared-notice]").inner_text()
+    assert "“Month end”, from a shared file." in notice and "Nothing has been saved" in notice
+    assert app.locator("[data-step]").count() == 2
+    assert app.locator("[data-step=add_watermark] [data-field=text] input").input_value() == "DRAFT"
+    assert field(app, "folder").locator("input").input_value() == ""
+    assert app.inner_text("[data-save]") == "Save workflow"         # a new one, not theirs
+    assert len(kept(app)) == 1 and getattr(app.api, "runs", 0) == 0
+
+
+def test_closing_the_share_panel_goes_back_to_its_button(app, tmp_path):
+    build_and_save(app, tmp_path)
+    open_saved(app)
+    card(app, "Month end").locator("[data-share]").click()
+    app.click("[data-share-panel] button:has-text('Close')")
+    assert app.locator("[data-share-panel]").count() == 0
+    assert app.evaluate("document.activeElement.hasAttribute('data-share')")
+
+
+def test_a_shared_file_that_isnt_right_says_why_and_stays_on_the_list(app, tmp_path):
+    bad = tmp_path / "bad.paperboy"
+    bad.write_text("{}")
+    open_saved(app)
+    app.api.picks += [[str(bad)], []]
+    app.click("[data-open-shared]")
+    app.wait_for_selector(".shared-opener .bad:has-text('isn\\'t a workflow shared from Paperboy')")
+    app.click("[data-open-shared]")                                # cancelled: nothing happens
+    app.wait_for_function("!document.querySelector('[data-open-shared]').disabled")
+    assert app.locator("[data-page=saved]").count() == 1
+
+
+def test_what_a_shared_file_sets_under_more_options_is_shown(app, tmp_path):
+    from paperboy.app import share
+    path = tmp_path / "x.paperboy"
+    path.write_bytes(share.pack("<b>Odd</b>", [
+        {"tool": "add_watermark", "args": {"text": "<img src=x onerror=alert(1)>",
+                                           "opacity": 0.9}}],
+        {"stop_on_error": True}))
+    open_saved(app)
+    app.api.picks.append([str(path)])
+    app.click("[data-open-shared]")
+    notice = app.wait_for_selector("[data-shared-notice]")
+    assert "“<b>Odd</b>”" in notice.inner_text()                   # text, never markup
+    assert app.locator("#screen img[src=x]").count() == 0
+    assert field(app, "stop_on_error").locator("input").is_visible()
+    assert field(app, "stop_on_error").locator("input").is_checked()
+    assert app.locator("[data-step] [data-field=opacity] input").is_visible()

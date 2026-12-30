@@ -1606,14 +1606,19 @@
     render();
     return { field, el: shell.el, error: shell.error,
              // Steps as saved: those this version has no form for are left out.
-             set(saved) {
+             // With *open*, what's set under More options is shown.
+             set(saved, open) {
                steps.length = 0;
                let left = 0;
                for (const item of Array.isArray(saved) ? saved : []) {
                  const entry = item && add(item.tool);
                  if (!entry) { left++; continue; }
                  const args = item.args || {};
-                 for (const w of entry.widgets) if (w.set && args[w.field.name] !== undefined) w.set(args[w.field.name]);
+                 for (const w of entry.widgets) if (w.set && args[w.field.name] !== undefined) {
+                   w.set(args[w.field.name]);
+                   const more = open && w.el.closest("details");
+                   if (more) more.open = true;
+                 }
                }
                render();
                return left;
@@ -1720,6 +1725,9 @@
           onclick: () => run({ tried: [] }) }) : null,
         runBtn),
       status].filter(Boolean));
+    if (preset && preset.shared && preset.options.stop_on_error) {
+      widgets.find((w) => w.field.name === "stop_on_error").el.closest("details").open = true;
+    }
     // The screen takes the focus, so a screen reader starts at its title and Tab goes on
     // to its first field.
     const mainEl = document.getElementById("main");
@@ -1737,7 +1745,7 @@
     let left = 0;
     for (const w of widgets) {
       const name = w.field.name;
-      if (name === "steps") left = w.set(wf.steps);
+      if (name === "steps") left = w.set(wf.steps, wf.shared);
       else if (SAVED_OPTIONS.includes(name)
                && wf.options[name] !== undefined) w.set(wf.options[name]);
     }
@@ -1746,6 +1754,13 @@
   }
 
   function savedNotice(wf, left) {
+    if (wf.shared) {
+      return h("div", { class: "callout info", role: "note", "data-shared-notice": "" },
+        h("strong", { text: `“${wf.name}”, from a shared file. ` }),
+        "Nothing has been saved or run. Look over its steps and what's typed in them first, then choose the PDFs or a " +
+        "folder, and use Try it on one PDF. Save workflow keeps it under My workflows." +
+        (wf.retype.length ? ` Type a password for ${wf.retype.join(" and ")}: passwords aren't shared.` : ""));
+    }
     if (!wf.id) {
       return h("div", { class: "callout info", role: "note", "data-starter-notice": "" },
         h("strong", { text: `${wf.name}. ` }), wf.about,
@@ -1833,6 +1848,7 @@
     screen.replaceChildren(h("div", { "data-page": "saved" },
       h("h1", { text: "My workflows" }),
       h("p", { class: "summary", text: "Workflows you saved, to run again on a folder of PDFs without building them again." }),
+      sharedOpener(),
       body,
       reply && !reply.error && reply.workflows.length && reply.notify !== null ? notifyBox(reply.notify) : null,
       reply && reply.unreadable ? h("p", { class: "muted", text: reply.unreadable === 1
@@ -1843,6 +1859,56 @@
     const main = document.getElementById("main");
     main.scrollTop = 0;
     main.focus({ preventScroll: true });
+  }
+
+  // Open a workflow someone shared: it fills in the builder, and isn't saved or run.
+  function sharedOpener() {
+    const said = h("span", { class: "bad", role: "alert" });
+    const btn = h("button", { type: "button", class: "btn small", "data-open-shared": "", text: "Open a shared workflow…",
+                              onclick: async () => {
+      said.textContent = "";
+      btn.disabled = true;
+      const got = await api.open_shared_workflow().catch(() => ({ error: "Paperboy couldn't open it" }));
+      btn.disabled = false;
+      if (viewing !== "saved") return;       // the user moved on
+      if (got.error) said.textContent = got.error;
+      else if (got.workflow) show("batch_process", { ...got.workflow, shared: true });
+    } });
+    return h("div", { class: "row shared-opener" }, btn, said);
+  }
+
+  // What a file of this workflow would hold, looked over before it's saved.
+  async function sharePanel(wf, place) {
+    const got = await api.workflow_to_share(wf.id).catch(() => ({ error: "Paperboy couldn't share it" }));
+    const said = h("div", { role: "status", "aria-live": "polite" });
+    const close = h("button", { type: "button", class: "btn small", text: "Close", onclick: () => {
+      place.replaceChildren();
+      const back = place.closest(".workflow-card").querySelector("[data-share]");
+      if (back) back.focus();
+    } });
+    const say = (cls, ...what) => { said.className = cls; said.replaceChildren(...what); };
+    if (got.error) {
+      place.replaceChildren(h("div", { class: "callout warn small", "data-share-panel": "" }, h("p", { text: got.error }), close));
+      close.focus();
+      return;
+    }
+    const save = h("button", { type: "button", class: "btn primary small", "data-share-save": "", text: "Save the file…", onclick: async () => {
+      save.disabled = true;
+      const made = await api.share_workflow(wf.id).catch(() => ({ error: "Paperboy couldn't save the file" }));
+      save.disabled = false;
+      if (made.error) say("bad", made.error);
+      else if (made.shared) {
+        say("", `Saved as ${basename(made.shared)}. In Paperboy, it opens from My workflows. `,
+          h("button", { type: "button", class: "link", text: "Show in Finder", onclick: () => api.reveal(made.shared) }));
+      }
+    } });
+    place.replaceChildren(h("div", { class: "callout info small", "data-share-panel": "" },
+      h("p", { text: "The file holds the steps and their options, for someone else to open in Paperboy. Your folders and passwords aren't in it." +
+                     (got.pictures ? " Neither is the picture a step uses: they choose one of their own." : "") }),
+      got.holds.length ? [h("p", {}, h("strong", { text: "It does hold what you typed. Check it's all right to share:" })),
+        h("ul", { "data-share-holds": "" }, got.holds.map((x) => h("li", { text: `${x.step}: ${x.texts.join(", ")}` })))] : null,
+      h("div", { class: "row" }, save, close), said));
+    save.focus();
   }
 
   // Whether a watched folder's news is also shown as a notification by the system.
@@ -1938,6 +2004,7 @@
     const where = wf.options.folder
       ? `${wf.options.folder}${wf.options.recursive ? " and its subfolders" : ""}` : null;
     const card = h("li", { class: "workflow-card", "data-saved": wf.name });
+    const sharing = h("div", { class: "sharing" });
     function ask() {                         // deleting asks first, in place
       const sure = h("span", { class: "row" },
         h("span", { text: `Delete “${wf.name}”?` }),
@@ -1961,6 +2028,8 @@
       watch,
       h("button", { type: "button", class: "btn small", "data-open": "", text: "Open",
                     "aria-label": `Open ${wf.name}`, onclick: () => show("batch_process", wf) }),
+      h("button", { type: "button", class: "btn small", "data-share": "", text: "Share",
+                    "aria-label": `Share ${wf.name}`, onclick: () => sharePanel(wf, sharing) }),
       h("button", { type: "button", class: "btn small", "data-delete": "", text: "Delete",
                     "aria-label": `Delete ${wf.name}`, onclick: ask }),
     ].filter(Boolean);
@@ -1978,7 +2047,7 @@
       wf.options.name_pattern ? h("div", { class: "muted", text: `Names results ${wf.options.name_pattern}` }) : null,
       wf.reviews ? h("div", { class: "muted", "data-reviews": "", text: "Asks you what to redact in each PDF, so it can't watch a folder" }) : null,
       note.textContent ? note : null),
-      actions, watchStatus || "");
+      actions, watchStatus || "", sharing);
     return card;
   }
 

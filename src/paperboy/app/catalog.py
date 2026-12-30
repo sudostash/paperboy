@@ -25,6 +25,7 @@ ACCEPT = {
     "scan": ("Photos and PDFs", (".pdf", ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tif",
                                  ".tiff", ".webp")),
     "markdown": ("Markdown", (".md", ".markdown")),
+    "workflow": ("Paperboy workflows", (".paperboy",)),
     "convertible": ("Documents and images", (
         ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tif", ".tiff", ".webp", ".md",
         ".markdown", ".txt", ".log", ".csv", ".json", ".xml", ".yaml", ".yml", ".doc",
@@ -35,6 +36,7 @@ ACCEPT = {
 NOUNS = {"pdf": ("a PDF", "PDFs"), "image": ("an image", "images"),
          "scan": ("a photo or PDF", "photos or PDFs"),
          "markdown": ("a Markdown file", "Markdown files"),
+         "workflow": ("a workflow file", "workflow files"),
          "convertible": ("a document or image", "documents or images")}
 
 # Field kinds, and what the app sends the tool for each:

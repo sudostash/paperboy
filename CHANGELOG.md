@@ -7,6 +7,11 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Share** a saved workflow from the app as a `.paperboy` file, and **Open a shared
+  workflow** someone gave you. The file holds the steps and what was typed into them, which
+  the app shows first, and never folders, passwords or pictures. One you open fills in the
+  builder, and isn't saved or run until you say so. New `Api.workflow_to_share`,
+  `Api.share_workflow`, `Api.open_shared_workflow` and `paperboy.app.share`.
 - A workflow in the app runs on **up to 1,000 PDFs of a folder** at a time, not 100, and goes
   on for up to 12 hours instead of 30 minutes, so a big folder can run overnight. Of more
   than 100 results, the ones to look at are listed first. PDFs picked one by one, and the

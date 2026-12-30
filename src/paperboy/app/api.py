@@ -16,7 +16,8 @@ A workflow the user saves is kept on this computer (saved.py): its steps and opt
 never a password. What comes back from disk is checked again, since a file there may
 have been edited by anything. While the app is open it can watch a saved workflow's
 folder and run it on the PDFs added there (watch.py), if the user turns that on; it stays
-on when the app is closed and opened again.
+on when the app is closed and opened again. One can be shared as a file (share.py); one
+someone shared opens in the builder, and nothing is saved or run until the user says so.
 
 Review personal data works as the MCP server's review page does: Python finds the data
 and keeps what it found; the page says only which of those items to redact, and the
@@ -50,7 +51,7 @@ from pydantic_core import to_jsonable_python
 from .. import __version__
 from ..config import Settings
 from ..errors import PdfUserError
-from . import catalog, done, notify, reviewer, saved, watch
+from . import catalog, done, notify, reviewer, saved, share, watch
 
 logger = logging.getLogger("paperboy.app")
 
@@ -65,6 +66,7 @@ MAX_REVIEWS = 4                # searches for personal data kept for Redact to u
 REVIEW_LIFETIME_S = 1800       # a search expires after this, as the review page's links do
 MAX_PDFS = 1000                # PDFs of a folder one run of a workflow takes
 MAX_RUN_S = 12 * 3600          # and the longest it goes on starting them: overnight
+TYPED = {"text", "longtext", "lines", "rows", "metadata"}   # fields the user types into
 PDF_END = 2048                 # where in a PDF its end is looked for, from the last byte
 # batch_process's words for an AI, and the workflow screen's for the same thing.
 WORKFLOW_WORDS = (
@@ -79,6 +81,15 @@ WORKFLOW_WORDS = (
      '; tick "Replace files that already exist" to replace them, or choose another folder '
      "to save into"),
 )
+
+
+def _texts_in(value) -> list[str]:
+    """The texts in what a field holds, in order."""
+    if isinstance(value, str):
+        return [value]
+    items = value.values() if isinstance(value, dict) else value \
+        if isinstance(value, list) else ()
+    return [t for item in items for t in _texts_in(item)]
 
 
 def _server():
@@ -676,6 +687,90 @@ class Api:
             return {"error": str(exc)}
         self._watch_no_more(workflow_id)
         return {"deleted": True}
+
+    # --- sharing them ---------------------------------------------------------------------
+
+    @_own_page
+    def workflow_to_share(self, workflow_id: str) -> dict:
+        """What a file of a saved workflow would hold that the user typed, to look over
+        first: {"holds": [{"step", "texts"}], "pictures": whether it uses some (they're
+        left out)} or {"error": why it can't be shared}."""
+        try:
+            wf, steps = self._shareable(workflow_id)
+        except PdfUserError as exc:
+            return {"error": str(exc)}
+        known, holds = self._steps(), []
+        for step in steps:
+            form = known[step["tool"]]
+            typed = [step["args"][f["name"]] for f in form["fields"]
+                     if f["kind"] in TYPED and f["name"] in step["args"]]
+            texts = [t for v in typed for t in _texts_in(v) if t.strip()]
+            if texts:
+                holds.append({"step": form["title"], "texts": texts})
+        return {"holds": holds, "pictures": steps != wf["steps"]}
+
+    @_own_page
+    def share_workflow(self, workflow_id: str) -> dict:
+        """Save a workflow as a file, where the user says in the system's dialog: its steps
+        and what was typed into them, without folders, passwords or pictures.
+        {"shared": the file, or None if the user cancelled} or {"error": why not}."""
+        from ..paths import resolve
+        try:
+            wf, steps = self._shareable(workflow_id)
+            data = share.pack(wf["name"], steps, wf["options"])
+            chosen = self.choose_save(saved.folder_name(wf["name"]) + share.SUFFIX)
+            if not chosen:
+                return {"shared": None}
+            path = resolve(chosen, self._settings)
+            if path.suffix.lower() != share.SUFFIX:
+                path = path.with_name(path.name + share.SUFFIX)
+                if os.path.lexists(path):    # the dialog asked about another name
+                    raise PdfUserError(f"There is a file called {path.name} there already: "
+                                       "choose another name")
+            share.write(path, data)
+        except PdfUserError as exc:
+            return {"error": str(exc)}
+        return {"shared": str(path)}
+
+    def _shareable(self, workflow_id: str) -> tuple[dict, list[dict]]:
+        """A saved workflow, and its steps without what a shared one leaves out."""
+        known = self._steps()
+        wf = self._described(self._saved.get(workflow_id), known)
+        if wf["problem"]:
+            raise PdfUserError(f"It can't be shared until this is put right: {wf['problem']}")
+        return wf, self._without_files(wf["steps"], known)
+
+    @staticmethod
+    def _without_files(steps: list[dict], known: dict) -> list[dict]:
+        """Steps less the files they use, which are paths on one computer."""
+        files = {tool: {f["name"] for f in form["fields"] if f["kind"] == "file"}
+                 for tool, form in known.items()}
+        return [{"tool": s["tool"], "args": {k: v for k, v in s["args"].items()
+                                             if k not in files.get(s["tool"], ())}}
+                for s in steps]
+
+    @_own_page
+    def open_shared_workflow(self) -> dict:
+        """A workflow from a file the user picks, for the builder to show. Nothing is saved
+        or run. {"workflow": {"name", "steps", "options", "retype"}, or None if the user
+        cancelled} or {"error": why it can't be opened}."""
+        from ..paths import resolve
+        chosen = self.choose_files("workflow", False)
+        if not chosen:
+            return {"workflow": None}
+        server, known = _server(), self._steps()
+        try:
+            wf = share.unpack(resolve(chosen[0], self._settings))
+            if "name_pattern" in wf["options"]:
+                server._name_pattern(wf["options"]["name_pattern"])
+            wf["steps"] = self._without_files(self._without_secrets(wf["steps"], known), known)
+            described = self._described({**wf, "id": None, "saved": None, "results": None},
+                                        known)
+            if described["problem"]:
+                raise PdfUserError(described["problem"])
+        except (PdfUserError, server.ToolError) as exc:
+            return {"error": _in_app_words(str(exc))}
+        return {"workflow": {k: described[k] for k in ("name", "steps", "options", "retype")}}
 
     # --- watching their folders -----------------------------------------------------------
 
