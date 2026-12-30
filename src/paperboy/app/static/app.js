@@ -2317,7 +2317,7 @@
         : h("span", { class: f.status === "failed" ? "bad" : "muted",
                       text: f.status === "failed" ? f.error || "Failed" : "Not run" }),
         stillThere(f)));
-    const body = h("tbody", {}, order.slice(0, SHOWN_FILES).map(row));
+    const body = h("tbody", {}, (many ? order.slice(0, SHOWN_FILES) : order).map(row));
     const more = many ? h("div", { class: "row", "data-more": "" },
       h("span", { class: "muted", text: `${SHOWN_FILES} of ${files.length.toLocaleString()} PDFs are listed, any to look at first.` }),
       h("button", { type: "button", class: "btn small", text: "Show all", onclick: () => {
