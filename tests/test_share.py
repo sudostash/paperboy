@@ -253,6 +253,8 @@ def test_a_workflow_that_cant_run_or_isnt_there_isnt_shared(api, tmp_path):
 def test_opening_one_saves_and_runs_nothing(api, tmp_path):
     got = opened(api, shared(tmp_path, options={"stop_on_error": True}))
     assert got == {"workflow": {"name": "Month end", "steps": STEPS, "retype": [], "pictures": [],
+                                "holds": [{"step": "The workflow's name", "texts": ["Month end"]},
+                                          {"step": "Add watermark", "texts": ["DRAFT"]}],
                                 "options": {"stop_on_error": True}}}
     assert api.saved_workflows()["workflows"] == []
     assert os.listdir(tmp_path) == ["wf.paperboy"]
@@ -291,15 +293,32 @@ def redact(**args):
 @pytest.mark.parametrize("hidden", [
     "\u200b", "\u00ad", "\u200e", "\u200d", "\u202e", "\u2066", "\ufeff", "\u3164", "\u2800",
     "\ufe0f", "\U000e0041", "\U000e0100", "\u00a0", "\u2009", "\x00", "\x9b", "\n", "\t", "\ue000",
-    "\u2028", "    "])
+    "\u2028", "\ufffc", "    "])
 def test_text_that_would_hide_something_isnt_opened(api, tmp_path, hidden):
     text = f"Jo{hidden}hn Smith"
     for changes in ({"steps": redact(texts=["ok", text], kinds=["email"])},
                     {"steps": redact(patterns=[text])}, {"steps": redact(texts=["a"], pages=text)},
-                    {"steps": [{"tool": "set_metadata", "args": {"fields": {"title": text}}}]},
-                    {"steps": [{"tool": "set_outline", "args": {"entries": [{"title": text}]}}]},
+                    {"steps": [{"tool": "add_comments", "args": {"comments": [
+                        {"type": "highlight", "text": text}]}}]},
                     {"options": {"name_pattern": "{name}" + text}}):
         assert set(opened(api, shared(tmp_path, **changes))) == {"error"}
+
+
+@pytest.mark.parametrize("text, kept", [
+    ("I \u2764\ufe0f it", "I \u2764\ufe0f it"), ("Total\u00a0: 5\u202f%", "Total : 5 %"),
+    ("\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645",) * 2])
+def test_text_only_written_may_have_what_its_writing_needs(api, tmp_path, text, kept):
+    steps = [{"tool": "add_watermark", "args": {"text": text}},
+             {"tool": "set_metadata", "args": {"fields": {"title": text}}}]
+    got = opened(api, shared(tmp_path, steps=steps))["workflow"]["steps"]
+    assert got[0]["args"] == {"text": kept} and got[1]["args"] == {"fields": {"title": kept}}
+
+
+@pytest.mark.parametrize("text", ["Jo\ufe0fhn", "Jo\u200chn", "a\u200bb", "\u0645\u200c",
+                                  "a\ufffcb"])
+def test_and_nothing_more(api, tmp_path, text):
+    steps = [{"tool": "add_watermark", "args": {"text": text}}]
+    assert set(opened(api, shared(tmp_path, steps=steps))) == {"error"}
 
 
 def test_text_in_any_language_is_opened(api, tmp_path):

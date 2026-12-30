@@ -3147,10 +3147,23 @@ def test_the_share_panel_is_read_from_its_start(app, tmp_path):
 def test_a_shared_workflow_that_cant_be_shown_says_so(app, tmp_path):
     app.api.open_shared_workflow = lambda: {"workflow": {
         "name": "x", "steps": [{"tool": "redact_pdf", "args": {"kinds": None}}], "options": {},
-        "retype": [], "pictures": []}}
+        "retype": [], "pictures": [], "holds": []}}
     open_saved(app)
     app.click("[data-open-shared]")
     app.wait_for_selector(".shared-opener .bad:has-text('wasn\\'t opened')")
+
+
+def test_a_shared_value_too_long_for_its_box_is_shown_in_full(app, tmp_path):
+    from paperboy.app import share
+    pages = "2," * 40 + "3-"
+    path = tmp_path / "x.paperboy"
+    path.write_bytes(share.pack("x", [{"tool": "delete_pages", "args": {"pages": pages}}], {}))
+    open_saved(app)
+    app.api.picks.append([str(path)])
+    app.click("[data-open-shared]")
+    item = app.wait_for_selector("[data-shared-notice] li:has-text('Delete pages')")
+    assert item.inner_text() == f"Delete pages: {pages}"
+    assert item.evaluate("e => e.scrollWidth <= e.clientWidth")            # wrapped, not cut
 
 
 def test_every_kind_of_option_is_shown_and_saved_as_the_file_has_it(app, tmp_path):

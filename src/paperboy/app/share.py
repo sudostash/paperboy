@@ -34,10 +34,15 @@ MAX_NUMBER = 1_000_000_000
 # formatting (zero-width, reordering), private, unassigned and lone halves, odd spaces.
 _UNSEEN = {"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp", "Zs"}
 _SEEN = {" ", "\u3000"}                            # the space, and the wide one of Japanese
-# Others that draw as nothing: fillers, a blank Braille cell, joiners, variation selectors.
-_BLANK = {*"\u034f\u115f\u1160\u17b4\u17b5\u2800\u3164\uffa0",
+# Others that draw as nothing: fillers, a blank Braille cell, joiners, variation selectors,
+# the place of an object.
+_BLANK = {*"\ufffc\u034f\u115f\u1160\u17b4\u17b5\u2800\u3164\uffa0",
           *map(chr, range(0x180B, 0x1810)), *map(chr, range(0xFE00, 0xFE10)),
           *map(chr, range(0xE0100, 0xE01F0))}
+# Allowed all the same where text is only written, never searched for: the mark that colours
+# an emoji, after it, and the one that parts letters in Persian, between two of them.
+_WRITTEN = re.compile("(?<=[\u2190-\u2bff\u3030\u303d\u3297\u3299])\ufe0f"
+                      "|(?<=[\u0620-\u06ff])\u200c(?=[\u0620-\u06ff])")
 _GAP = re.compile(r"\s{4}")                        # enough of these pushes text out of sight
 
 
@@ -117,13 +122,16 @@ def _finite(text: str) -> float:
     return number
 
 
-def _text(value, where: str) -> str:
-    """Text as a box in the form gives it back, if all of it can be seen there."""
+def _text(value, where: str, written: bool = False) -> str:
+    """Text as a box in the form gives it back, if all of it can be seen there. Text only
+    *written* in a PDF, and not looked for, may have what some writing needs."""
     if not isinstance(value, str):
         raise PdfUserError(f"{where} isn't text")
+    if written:
+        value = re.sub("[\u00a0\u202f]", " ", value)     # French puts these before a colon
     value = value.strip()
     if any((unicodedata.category(c) in _UNSEEN and c not in _SEEN) or c in _BLANK
-           for c in value):
+           for c in (_WRITTEN.sub("", value) if written else value)):
         raise PdfUserError(f"{where} has a character that can't be seen (such as an invisible "
                            "or unusual space, or part of an emoji): type it again without it")
     if _GAP.search(value):
@@ -139,13 +147,13 @@ def _number(value, field: dict, where: str):
     return value
 
 
-def _value(value, field: dict, where: str):
+def _value(value, field: dict, where: str, looked_for: bool = False):
     """*value* as *field* will show it, or None if that's empty."""
     kind = field["kind"]
     if value is None:
         return None
     if kind in ("text", "pages"):
-        return _text(value, where) or None
+        return _text(value, where, kind == "text" and not looked_for) or None
     if kind in ("integer", "number"):
         return _number(value, field, where)
     if kind == "toggle":
@@ -160,7 +168,7 @@ def _value(value, field: dict, where: str):
     if kind == "metadata":
         if not isinstance(value, dict) or set(value) - set(METADATA):
             raise PdfUserError(f"{where} isn't in the right form")
-        return {k: t for k, v in value.items() if (t := _text(v, f"{where}, {k}"))} or None
+        return {k: t for k, v in value.items() if (t := _text(v, f"{where}, {k}", True))} or None
     if not isinstance(value, list):
         raise PdfUserError(f"{where} isn't a list")
     if kind == "lines":
@@ -185,5 +193,7 @@ def _row(value, field: dict, where: str) -> dict:
     columns = {c["name"]: c for c in field["columns"]}
     if not isinstance(value, dict) or set(value) - set(columns):
         raise PdfUserError(f"{where} isn't in the right form")
-    row = {k: _value(v, columns[k], f"{where}, {columns[k]['label']}") for k, v in value.items()}
+    # A comment's "text" is what it goes on, found in the PDF; the others are written.
+    row = {k: _value(v, columns[k], f"{where}, {columns[k]['label']}", looked_for=k == "text")
+           for k, v in value.items()}
     return {k: v for k, v in row.items() if v is not None}

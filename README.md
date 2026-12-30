@@ -253,7 +253,9 @@ left watching its folder.
   the builder from such a file. It saves nothing and runs nothing: look over the steps,
   choose your PDFs, then run it or save it as your own. A file with a tool or an option your version
   doesn't have isn't opened. Neither is one with a value its form couldn't show you, such as
-  an invisible character inside a name to redact, which would make the redaction miss it.
+  an invisible character inside a name to redact, which would make the redaction miss it. What was typed into it is also listed in full, since
+  a box may show only the start. Because of this, a few things can't be shared in words to redact or
+  a pattern: emoji made of several characters, no-break spaces, and the joining marks some languages use.
 - **Watch a folder:** on a saved workflow's card, **Watch folder** runs it on each PDF you
   add to its folder, with no more clicks, and lists what it did there. A PDF is run once it
   hasn't changed for 6 seconds and has its end, so one still being copied isn't read half

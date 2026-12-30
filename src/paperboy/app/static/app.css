@@ -441,6 +441,6 @@ body.dragging .drop-veil { display: grid; }
 .sharing { flex-basis: 100%; }
 .sharing:empty { display: none; }
 .sharing p { margin: 0 0 8px; }
-.sharing ul { margin: 0 0 10px; padding-left: 20px; max-height: 180px; overflow-y: auto; }
-.sharing li { overflow-wrap: anywhere; white-space: pre-wrap; }
+.typed { margin: 0 0 10px; padding-left: 20px; max-height: 180px; overflow-y: auto; }
+.typed li { overflow-wrap: anywhere; white-space: pre-wrap; }
 .sharing .bad { color: var(--bad); }

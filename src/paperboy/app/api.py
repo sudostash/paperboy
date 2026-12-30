@@ -710,7 +710,12 @@ class Api:
             wf, pictures = self._shareable(workflow_id)
         except PdfUserError as exc:
             return {"error": str(exc)}
-        known, holds = self._steps(), [{"step": "The workflow's name", "texts": [wf["name"]]}]
+        return {"holds": self._typed(wf, self._steps()), "pictures": pictures}
+
+    @staticmethod
+    def _typed(wf: dict, known: dict) -> list[dict]:
+        """What was typed into a workflow, by step: [{"step", "texts"}]."""
+        holds = [{"step": "The workflow's name", "texts": [wf["name"]]}]
         if "name_pattern" in wf["options"]:
             holds.append({"step": "Name the results", "texts": [wf["options"]["name_pattern"]]})
         for step in wf["steps"]:
@@ -720,7 +725,7 @@ class Api:
             texts = [t for v in typed for t in _texts_in(v)]
             if texts:
                 holds.append({"step": form["title"], "texts": texts})
-        return {"holds": holds, "pictures": pictures}
+        return holds
 
     @_own_page
     def share_workflow(self, workflow_id: str) -> dict:
@@ -768,8 +773,8 @@ class Api:
     def open_shared_workflow(self) -> dict:
         """A workflow from a file the user picks, for the builder to show. Nothing is saved
         or run. {"workflow": {"name", "steps", "options", "retype", "pictures" (the steps
-        that need one chosen)}, or None if the user cancelled} or {"error": why it can't be
-        opened}."""
+        that need one chosen), "holds" (what was typed into it, as workflow_to_share)}, or
+        None if the user cancelled} or {"error": why it can't be opened}."""
         from ..paths import resolve
         chosen = self.choose_files("workflow", False)
         if not chosen:
@@ -789,7 +794,8 @@ class Api:
         # A stamp of a picture, which isn't in the file, comes with nothing to stamp.
         pictures = [known[s["tool"]]["title"] for s in wf["steps"]
                     if s["tool"] == "add_watermark" and "text" not in s["args"]]
-        return {"workflow": {**wf, "retype": described["retype"], "pictures": pictures}}
+        return {"workflow": {**wf, "retype": described["retype"], "pictures": pictures,
+                             "holds": self._typed(wf, known)}}
 
     # --- watching their folders -----------------------------------------------------------
 

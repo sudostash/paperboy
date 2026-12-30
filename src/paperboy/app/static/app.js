@@ -1760,7 +1760,9 @@
         "Nothing has been saved or run. Look over its steps and what's typed in them first, then choose the PDFs or a " +
         "folder, and use Try it on one PDF. Save workflow keeps it under My workflows." +
         (wf.retype.length ? ` Type a password for ${wf.retype.join(" and ")}: passwords aren't shared.` : "") +
-        (wf.pictures.length ? ` Choose a picture, or type a text, for ${wf.pictures.join(" and ")}: pictures aren't shared.` : ""));
+        (wf.pictures.length ? ` Choose a picture, or type a text, for ${wf.pictures.join(" and ")}: pictures aren't shared.` : ""),
+        // In full: a box in the form may show only the start of it.
+        h("p", {}, h("strong", { text: "What was typed into it, in full:" })), typedList(wf.holds));
     }
     if (!wf.id) {
       return h("div", { class: "callout info", role: "note", "data-starter-notice": "" },
@@ -1886,6 +1888,11 @@
     return h("div", { class: "row shared-opener" }, btn, said);
   }
 
+  function typedList(holds) {
+    return h("ul", { class: "typed", "data-share-holds": "", tabindex: "0", "aria-label": "What was typed" },
+      holds.map((x) => h("li", { text: `${x.step}: ${x.texts.join(", ")}` })));
+  }
+
   // What a file of this workflow would hold, looked over before it's saved.
   async function sharePanel(wf, place) {
     const got = await api.workflow_to_share(wf.id).catch(() => ({ error: "Paperboy couldn't share it" }));
@@ -1915,7 +1922,7 @@
       h("p", { text: "The file holds the steps and their options, for someone else to open in Paperboy. Your folders and passwords aren't in it." +
                      (got.pictures ? " Neither is the picture a step uses: they choose one of their own." : "") }),
       got.holds.length ? [h("p", {}, h("strong", { text: "It does hold what you typed. Check it's all right to share:" })),
-        h("ul", { "data-share-holds": "", tabindex: "0", "aria-label": "What you typed" }, got.holds.map((x) => h("li", { text: `${x.step}: ${x.texts.join(", ")}` })))] : null,
+        typedList(got.holds)] : null,
       h("div", { class: "row" }, save, close), said);
     place.replaceChildren(panel);
     panel.focus();                           // before its list, not past it at the button
