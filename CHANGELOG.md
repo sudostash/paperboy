@@ -7,6 +7,12 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Notify me when a watched folder's new PDFs are done, or one fails**, under **My
+  workflows** in the app: a notification from the system, one for the PDFs added together
+  and not one each, and one if the workflow can't run or its watch ends by itself. It says
+  if words may be left in, on pages a redaction couldn't search. It names the workflow, not
+  the PDFs. On until it's unticked; shown on macOS, and on Linux with `notify-send`. New
+  `Api.notify_me` and `paperboy.app.notify`.
 - **Watch folder** stays on when Paperboy is closed and opened again, until you click **Stop
   watching**: it starts with the PDFs added while Paperboy was closed. A folder that can't be
   read when Paperboy opens (on a disk that isn't connected, say) is said on the card and

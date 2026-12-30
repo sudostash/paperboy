@@ -175,7 +175,7 @@ workflow on the same PDFs can't replace them. There,
 **Run now** runs it on its folder in one click, and **Open** puts it back in the builder
 to change. Next month, add the new PDFs to the folder and click **Run now** again (or click **Watch
 folder**, and while Paperboy is open each PDF you add is run on its own; it stays on the next
-time you open Paperboy, and picks up what was added in between): only
+time you open Paperboy, and picks up what was added in between, and a notification says when they're done or one fails): only
 the ones it hasn't done are run. If you've changed the steps, tick **Replace files that
 already exist** to run them all again. A workflow that saves into a folder of its own and replaces files there has
 no **Run now**: open it, look, then run it. Passwords aren't saved, so a workflow with **Add a password** asks you to

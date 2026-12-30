@@ -2459,6 +2459,23 @@ def test_a_folder_watched_when_the_app_closed_is_shown_watched_when_it_opens(app
     assert app.api._saved.watched() == []
 
 
+def test_notifications_can_be_turned_off(app, tmp_path):
+    open_saved(app)
+    assert app.locator("[data-notify]").count() == 0           # nothing to notify about yet
+    app.api.save_workflow("Small", [{"tool": "optimize_pdf"}], {"folder": str(tmp_path)})
+    open_saved(app)
+    assert app.is_checked("[data-notify] input")
+    app.uncheck("[data-notify] input")
+    app.wait_for_function(
+        "async () => (await window.pywebview.api.saved_workflows()).notify === false")
+    open_saved(app)
+    app.wait_for_selector("[data-notify] input:not(:checked)")
+    app.evaluate("window.pywebview.api.notify_me = async () => ({ error: 'No room' })")
+    app.click("[data-notify] input")
+    app.wait_for_selector("[data-notify] .bad:has-text('No room')")
+    assert not app.is_checked("[data-notify] input")
+
+
 def test_a_folder_that_cant_be_watched_says_why(app, tmp_path):
     folder = tmp_path / "in"
     folder.mkdir()
