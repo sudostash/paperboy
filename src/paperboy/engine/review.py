@@ -118,11 +118,15 @@ def redact_reviewed(path: Path, out: Path, settings: Settings, reviewer: Reviewe
         out.unlink(missing_ok=True)
         raise PdfUserError("What was found changed after you were asked; nothing was written")
 
+    cut: set[str] = set()                    # kept, until part of it was approved
     for _ in range(MAX_ROUNDS):
+        opened = [f for f in kept if any(_within(a, [f]) for a in approved)]
+        kept = [f for f in kept if f not in opened]
+        cut |= {_same(f["text"]) for f in opened}
         located: dict[int, list] = {}
         for f in approved:
             located.setdefault(f["page"] - 1, []).extend(f["rects"])
-        going = {_same(f["text"]) for f in approved}
+        going = cut | {_same(f["text"]) for f in approved}
         staying = {_same(f["text"]): _plain_text(f["text"]) for f in kept
                    if _same(f["text"]) not in going}
         words = [*reviewer.words, *(_plain_text(f["text"]) for f in approved)]

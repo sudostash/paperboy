@@ -16,6 +16,7 @@ are dropped, so the original doesn't survive elsewhere in the file.
 """
 from __future__ import annotations
 
+import bisect
 import ctypes
 import html
 import io
@@ -551,7 +552,7 @@ def _annotation_dictionaries(pdf: pikepdf.Pdf) -> list:
 
 
 def _matches_in_annotations(pdf: pikepdf.Pdf, literal: list, patterns: list[str],
-                            match_case: bool, deadline: float, kept: list = ()) -> bool:
+                            match_case: bool, deadline: float, keep: _Keep) -> bool:
     """Whether scrubbing would change any annotation or form field: a text of theirs
     matches, or holds a stream that can't be read (and would be removed)."""
     texts = []
@@ -561,24 +562,103 @@ def _matches_in_annotations(pdf: pikepdf.Pdf, literal: list, patterns: list[str]
             text, _ = _read_text(stream)
             if text is None:
                 return True
-            texts += [text, html.unescape(text)]
-    if any(_spans(literal, t, kept) for t in texts):
+            texts += [text, keep.unescaped(text).plain]
+    if any(keep.spans(literal, t) for t in texts):
         return True
     return bool(patterns and texts and any(
-        _changing([(start, end)], texts[t], kept) for t, _, start, end in _run_patterns(
+        not keep.holds(texts[t], start, end) for t, _, start, end in _run_patterns(
             patterns, texts, not match_case, deadline)))
 
 
-def _spans(literal: list, text: str, kept: list) -> list[tuple[int, int]]:
-    return _changing([m.span() for r in literal for m in r.finditer(text)], text, kept)
+# As html.unescape finds them.
+_CHARREF = re.compile(r"&(#[0-9]+;?|#[xX][0-9a-fA-F]+;?|[^\t\n\f <&#;]{1,32};?)")
 
 
-def _changing(spans: list[tuple[int, int]], text: str, kept: list) -> list[tuple[int, int]]:
-    """The *spans* of a text to replace: those that aren't part of something to keep."""
-    if not spans or not kept:
-        return spans
-    staying = [m.span() for r in kept for m in r.finditer(text)]
-    return [(a, b) for a, b in spans if not any(c <= a and b <= d for c, d in staying)]
+class _Unescaped:
+    """A text with its character references decoded, and where its characters were."""
+
+    def __init__(self, text: str) -> None:
+        parts, at, size = [], 0, 0
+        self._refs: list[tuple[int, int, int, int]] = []   # start, end: decoded, then raw
+        for m in _CHARREF.finditer(text):
+            if (new := html.unescape(m[0])) != m[0]:
+                size += m.start() - at
+                self._refs.append((size, size + len(new), *m.span()))
+                parts += [text[at:m.start()], new]
+                size += len(new)
+                at = m.end()
+        self.plain = "".join([*parts, text[at:]])
+        self._starts = [r[0] for r in self._refs]
+
+    def raw(self, start: int, end: int) -> tuple[int, int]:
+        """Where the characters from *start* to *end* are in the text as it was."""
+        return self._raw(start)[0], self._raw(end - 1)[1]
+
+    def _raw(self, at: int) -> tuple[int, int]:
+        i = bisect.bisect_right(self._starts, at) - 1
+        if i < 0:
+            return at, at + 1
+        _, end, raw_start, raw_end = self._refs[i]
+        if at < end:
+            return raw_start, raw_end
+        return raw_end + at - end, raw_end + at - end + 1
+
+
+class _Keep:
+    """The texts that stay (*regexes*), and with them what is part of them. Where they are
+    in a text is worked out once, and stops at the *deadline*."""
+
+    def __init__(self, regexes: list, deadline: float) -> None:
+        self._regexes, self._deadline = regexes, deadline
+        self._found: dict[str, tuple[list[int], list[int]]] = {}
+        self._decoded: dict[str, _Unescaped] = {}
+
+    def _all(self, regexes: list, text: str):
+        for regex in regexes:
+            if time.monotonic() > self._deadline:
+                raise PdfUserError(f"Redaction took over {REDACT_TIME_LIMIT_S} s; "
+                                   "redact fewer pages or words at a time")
+            for m in regex.finditer(text):
+                yield m.span()
+
+    def unescaped(self, text: str) -> _Unescaped:
+        """A stream's text, decoded. What stays in it is what reads so once decoded."""
+        if text not in self._decoded:
+            got = self._decoded[text] = _Unescaped(text)
+            if got.plain != text:
+                self._found[text] = _reach(
+                    got.raw(*span) for span in self._all(self._regexes, got.plain))
+        return self._decoded[text]
+
+    def holds(self, text: str, start: int, end: int) -> bool:
+        """Whether this part of the text is part of something to keep."""
+        if not self._regexes:
+            return False
+        if text not in self._found:
+            self._found[text] = _reach(self._all(self._regexes, text))
+        starts, ends = self._found[text]
+        i = bisect.bisect_right(starts, start) - 1
+        return i >= 0 and end <= ends[i]
+
+    def spans(self, literal: list, text: str) -> list[tuple[int, int]]:
+        """Where the texts to replace are, less those that stay."""
+        return [s for s in self._all(literal, text) if not self.holds(text, *s)]
+
+
+def _reach(spans) -> tuple[list[int], list[int]]:
+    """The starts of the *spans* in order, and how far any span that has begun reaches."""
+    starts, ends = [], []
+    for start, end in sorted(spans):
+        starts.append(start)
+        ends.append(max(end, ends[-1]) if ends else end)
+    return starts, ends
+
+
+def _all_in(spans: list[tuple[int, int]], by: list[tuple[int, int]]) -> bool:
+    """Whether each of the *spans* lies in one of *by*, once those that meet are merged."""
+    starts, ends = _reach(_merge(by))
+    return all((i := bisect.bisect_right(starts, a) - 1) >= 0 and b <= ends[i]
+               for a, b in spans)
 
 
 def _scrub(pdf: pikepdf.Pdf, texts: list[str], patterns: list[str], match_case: bool,
@@ -591,7 +671,7 @@ def _scrub(pdf: pikepdf.Pdf, texts: list[str], patterns: list[str], match_case: 
     the document has."""
     literal = [_literal(t, match_case, whole_word) for t in texts]
     literal += [_literal(w, False, False) for w in words]
-    kept = [_literal(k, False, False) for k in keep]
+    kept = _Keep([_literal(k, False, False) for k in keep], deadline)
     info = pdf.trailer.get("/Info")
     entries, xmp, streams, attachments = [], [], [], 0
     for d in _dictionaries(pdf):
@@ -613,26 +693,25 @@ def _scrub(pdf: pikepdf.Pdf, texts: list[str], patterns: list[str], match_case: 
                         else text + "\n" + html.unescape(text)))
     spans: dict[int, list[tuple[int, int]]] = {}
     for i, (*_, text) in enumerate(entries):
-        if (found := _spans(literal, text, kept)):
+        if (found := kept.spans(literal, text)):
             spans[i] = found
     xmp_hits = {i for i, (_, text) in enumerate(xmp)
-                if text is None or _spans(literal, text, kept)}
-    stream_spans: dict[int, list[tuple[int, int]]] = {
-        i: _spans(literal, text, kept)
-        for i, (*_, text, _) in enumerate(streams) if text is not None}
+                if text is None or kept.spans(literal, text)}
     # What matches only once unescaped (bob&#64;example.com): the stream is removed.
-    plain = [html.unescape(text or "") for *_, text, _ in streams]
-    hidden = {i for i, text in enumerate(plain)
-              if len(_spans(literal, text, kept)) > len(stream_spans.get(i, ()))}
+    decoded = [kept.unescaped(text or "") for *_, text, _ in streams]
+    plain = [d.plain for d in decoded]
+    stream_spans: dict[int, list[tuple[int, int]]] = {
+        i: kept.spans(literal, text)
+        for i, (*_, text, _) in enumerate(streams) if text is not None}
+    unescaped = [[d.raw(*s) for s in kept.spans(literal, d.plain)] for d in decoded]
     if patterns:
         strings = [e[-1] for e in entries] + [t or "" for _, t in xmp] + \
             [t or "" for *_, t, _ in streams] + plain
         if sum(map(len, strings)) > MAX_PATTERN_TEXT:
             raise PdfUserError("This document has too much text outside its pages to match "
                                "patterns against")
-        raw, unescaped = [0] * len(streams), [0] * len(streams)
         for t, p, start, end in _run_patterns(patterns, strings, not match_case, deadline):
-            if not _changing([(start, end)], strings[t], kept):
+            if kept.holds(strings[t], start, end):
                 continue
             if t < len(entries) and patterns[p] in SEARCHES \
                     and (date := _PDF_DATE.match(entries[t][-1])) and end <= date.end():
@@ -643,10 +722,11 @@ def _scrub(pdf: pikepdf.Pdf, texts: list[str], patterns: list[str], match_case: 
                 xmp_hits.add(t - len(entries))
             elif (n := t - len(entries) - len(xmp)) < len(streams):
                 stream_spans.setdefault(n, []).append((start, end))
-                raw[n] += 1
-            else:
-                unescaped[n - len(streams)] += 1
-        hidden |= {i for i in range(len(streams)) if unescaped[i] > raw[i]}
+            elif end > start:
+                n -= len(streams)
+                unescaped[n].append(decoded[n].raw(start, end))
+    hidden = {i for i, found in enumerate(unescaped)
+              if not _all_in(found, stream_spans.get(i, []))}
     # Comments and form fields change only if their text matches: check before any does.
     touched = {entries[i][3] for i in spans} | {
         streams[i][2] for i in range(len(streams))
@@ -654,8 +734,7 @@ def _scrub(pdf: pikepdf.Pdf, texts: list[str], patterns: list[str], match_case: 
     forbidden = pdf.is_encrypted and not pdf.owner_password_matched and \
         not pdf.allow.modify_annotation  # (the walk below only matters then)
     if touched & {"comments", "form fields", "XFA form data"} or forbidden and \
-            _matches_in_annotations(pdf, literal, patterns, match_case, deadline,
-                                                 kept):
+            _matches_in_annotations(pdf, literal, patterns, match_case, deadline, kept):
         require_annotation_permission(pdf, "replacing the text in its comments and form "
                                            "fields")
     places = set()

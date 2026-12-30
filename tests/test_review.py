@@ -2,6 +2,8 @@
 (engine/review.py), who asks (app/reviewer.py) and the app's bridge."""
 from __future__ import annotations
 
+import html
+import re
 import threading
 import time
 from pathlib import Path
@@ -13,6 +15,7 @@ from reportlab.pdfgen import canvas
 from paperboy import engine, server
 from paperboy.app import api as A
 from paperboy.app import catalog as C
+from paperboy.engine import redact as redact_engine
 from paperboy.engine import review as R
 from paperboy.errors import NoMatches, PdfUserError, Stopped
 
@@ -150,6 +153,78 @@ def test_an_added_word_leaves_a_kept_address_whole_but_goes_alone(redact, tmp_pa
     _, out = redact(src, Chooses("jordan@example.com"), kinds=["email"], texts=["Jordan"])
     with pikepdf.open(out) as made:
         assert str(made.docinfo["/Title"]) == "jordan@example.com, [redacted]"
+
+
+def rich(path: Path, text: str, *lines) -> Path:
+    """A PDF whose comment has this rich text."""
+    commented(path, "-", *lines)
+    with pikepdf.open(path, allow_overwriting_input=True) as made:
+        made.pages[0].Annots[0].RC = made.make_stream(text.encode())
+        made.save(path)
+    return path
+
+
+def rich_text(path: Path) -> str | None:
+    with pikepdf.open(path) as made:
+        got = made.pages[0].Annots[0].get("/RC")
+        return got if got is None else got.read_bytes().decode()
+
+
+@pytest.mark.parametrize("text, left", [
+    # The approved word shows only once decoded: the whole of it goes.
+    ("jordan&#64;example.com and J&#111;rdan", None),
+    ("J&#111;rdan, Jordan", None),
+    # What is kept stays, however it's written; the word alone goes.
+    ("jordan&#64;example.com", "jordan&#64;example.com"),
+    ("jordan&#64;example.com &amp; Jordan", "jordan&#64;example.com &amp; [redacted]"),
+    ("jordan@example.com, Jordan", "jordan@example.com, [redacted]"),
+])
+@pytest.mark.parametrize("by", ["texts", "patterns"])
+def test_escaped_text_in_a_comment(redact, tmp_path, text, left, by):
+    src = rich(tmp_path / "a.pdf", text, "jordan@example.com", "Jordan")
+    _, out = redact(src, Chooses("jordan@example.com"), kinds=["email"], **{by: ["Jordan"]})
+    assert rich_text(out) == left
+
+
+def test_keeping_an_item_repeated_in_a_long_comment_is_quick(redact, tmp_path):
+    src = rich(tmp_path / "a.pdf", "Jo Bloggs Jo " * 100_000, "Jo Bloggs", "Jo")
+    began = time.monotonic()
+    _, out = redact(src, Chooses("Jo Bloggs"), texts=["Jo Bloggs", "Jo"])
+    assert time.monotonic() - began < 30                  # it took minutes, a match at a time
+    assert rich_text(out) == "Jo Bloggs [redacted] " * 100_000
+
+
+def test_looking_for_what_to_keep_stops_at_the_time_limit():
+    keep = redact_engine._Keep([re.compile("a")], time.monotonic() - 1)
+    with pytest.raises(PdfUserError, match="took over"):
+        keep.holds("aaa", 0, 1)
+
+
+@pytest.mark.parametrize("text", ["", "a & b", "&amp;", "x&lt;y&gt;z&#0;&#x41;&notit &bogus;",
+                                  "&#1;&#1;ab&#74;o", "&fjlig;x"])
+def test_decoded_text_knows_where_its_characters_were(text):
+    got = redact_engine._Unescaped(text)
+    assert got.plain == html.unescape(text)
+    for at, char in enumerate(got.plain):
+        start, end = got.raw(at, at + 1)
+        assert char in html.unescape(text[start:end])
+
+
+def test_a_word_added_later_goes_from_an_item_kept_before(redact, tmp_path):
+    src = pdf(tmp_path / "a.pdf", ["jordan@example.com", "Ann bob@example.com Lee"],
+              title="jordan@example.com")
+
+    class Adds(Chooses):
+        def ask(self, path, password, found, without, look, more):
+            if more:
+                self.words.append("jordan")
+                return found + look("jordan"), []
+            return ([f for f in found if f["text"] == BOB],
+                    [f for f in found if f["text"] != BOB])
+    _, out = redact(src, Adds(), kinds=["email"], texts=["Ann Lee"])
+    assert "jordan" not in words(out)
+    with pikepdf.open(out) as made:
+        assert "jordan" not in str(made.docinfo["/Title"])
 
 
 def test_a_kept_item_in_a_comment_doesnt_need_the_owner(redact, settings, tmp_path):
@@ -431,6 +506,28 @@ def test_a_word_inside_a_listed_item_names_that_item(api, workflow, tmp_path):
     run = workflow([pdf(tmp_path / "a.pdf", [BOB, JANE])])
     reply = api.workflow_review_add(run.asks(), "jane")["result"]
     assert reply == {"findings": [], "places": 1, "listed": [2]}
+
+
+def test_a_word_names_only_the_item_its_in_not_the_line_below(api, workflow, tmp_path):
+    src = tmp_path / "a.pdf"
+    with pikepdf.new() as made:
+        made.add_blank_page(page_size=(300, 200))
+        page = made.pages[0]
+        page.Resources = pikepdf.Dictionary(Font=pikepdf.Dictionary(F=pikepdf.Dictionary(
+            Type=pikepdf.Name.Font, Subtype=pikepdf.Name.Type1,
+            BaseFont=pikepdf.Name.Helvetica)))
+        page.Contents = made.make_stream(
+            b"BT /F 12 Tf 10 TL 20 150 Td (jordan@example.com) Tj T* (bobby@example.com) Tj ET")
+        made.save(src)
+    run = workflow([src])
+    assert api.workflow_review_add(run.asks(), "jordan")["result"]["listed"] == [1]
+
+
+def test_a_place_over_two_items_names_both():
+    def at(*rects):
+        return {"page": 1, "rects": [list(r) for r in rects]}
+    found = [at((0, 20, 50, 30)), at((0, 0, 50, 10)), at((60, 0, 90, 10))]
+    assert A.reviewer._holding(at((10, 20, 40, 30), (10, 0, 40, 10)), found) == [1, 2]
 
 
 def test_stop_while_it_asks_saves_nothing(api, workflow, tmp_path):

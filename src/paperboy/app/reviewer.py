@@ -85,9 +85,8 @@ class Reviewer:
                 raise PdfUserError(GONE)
             found = asked["found"]
             new = [f for f in places if not f.get("going") and not _within(f, found)]
-            listed = [n for n, f in enumerate(found, 1)
-                      if any(p not in new and not p.get("going") and _touches(p, f)
-                             for p in places)]
+            listed = sorted({n for p in places if p not in new and not p.get("going")
+                             for n in _holding(p, found)})
             if len(found) + len(new) > MAX_SHOWN:
                 raise PdfUserError(f"“{word}” is in too many places to show")
             first = len(found) + 1
@@ -110,10 +109,12 @@ class Reviewer:
             asked["answered"].set()
 
 
-def _touches(a: dict, b: dict) -> bool:
-    return a["page"] == b["page"] and any(
-        p[0] < q[2] and q[0] < p[2] and p[1] < q[3] and q[1] < p[3]
-        for p in a["rects"] for q in b["rects"])
+def _holding(place: dict, found: list[dict]) -> list[int]:
+    """The ids of the items a place is part of: each that has all of it, or else those that
+    have an area of it (a phrase over two lines, say)."""
+    whole = [n for n, f in enumerate(found, 1) if _within(place, [f])]
+    return whole or [n for n, f in enumerate(found, 1) if any(
+        _within({**place, "rects": [r]}, [f]) for r in place["rects"])]
 
 
 def _shown(found: list[dict], first: int) -> list[dict]:
