@@ -176,8 +176,8 @@ SCREENS: tuple[Screen, ...] = (
     Screen("batch_process", "Build a workflow", "Workflows",
            "Run several tools one after another on many PDFs at once: the ones you choose, "
            "or every PDF in a folder. The originals aren't changed.",
-           (Field("input_paths", "files", "PDFs", "Drop them here, or choose a folder below "
-                  "instead.", accept="pdf"),
+           (Field("input_paths", "files", "PDFs", "Drop up to 100 here, or choose a folder "
+                  "below instead, for up to 1,000.", accept="pdf"),
             Field("folder", "folder", "Or every PDF in a folder",
                   placeholder="A folder of PDFs"),
             toggle("recursive", "Include the PDFs in its subfolders"),

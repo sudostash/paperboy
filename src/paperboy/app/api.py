@@ -63,6 +63,8 @@ PAGE_PX = 1400                 # a page's long side in the page view (Redact's b
 GRID_PX = 220                  # a page's long side in the page grids (choosing pages)
 MAX_REVIEWS = 4                # searches for personal data kept for Redact to use
 REVIEW_LIFETIME_S = 1800       # a search expires after this, as the review page's links do
+MAX_PDFS = 1000                # PDFs of a folder one run of a workflow takes
+MAX_RUN_S = 12 * 3600          # and the longest it goes on starting them: overnight
 PDF_END = 2048                 # where in a PDF its end is looked for, from the last byte
 # batch_process's words for an AI, and the workflow screen's for the same thing.
 WORKFLOW_WORDS = (
@@ -494,11 +496,13 @@ class Api:
         stopping = server._STOP.set(self._stop)
         trying = server._BATCH_TRIAL.set(None)
         reviewing = server._REVIEWER.set(self._reviewer)
+        allowing = server._BATCH_LIMITS.set((MAX_PDFS, MAX_RUN_S))
         try:
             if tried is not None:
                 server._BATCH_TRIAL.set((self._new_trial(), set(tried)))
             reply = self._call("batch_process", args)
         finally:
+            server._BATCH_LIMITS.reset(allowing)
             server._REVIEWER.reset(reviewing)
             server._BATCH_TRIAL.reset(trying)
             server._STOP.reset(stopping)
@@ -787,6 +791,7 @@ class Api:
         folder = resolve(options["folder"], self._settings)
         listing = server._LIST_ROOT.set(folder)
         saving = server._BATCH_OWN_FOLDER.set(wf["results"])
+        allowing = server._BATCH_LIMITS.set((MAX_PDFS, MAX_RUN_S))
         try:
             _, _, files = server._batch_sources(str(folder), None,
                                                 options.get("recursive", False),
@@ -794,6 +799,7 @@ class Api:
         except PdfUserError as exc:
             raise PdfUserError(_in_app_words(str(exc))) from None
         finally:
+            server._BATCH_LIMITS.reset(allowing)
             server._BATCH_OWN_FOLDER.reset(saving)
             server._LIST_ROOT.reset(listing)
         self._not_in_circles(workflow_id, wf)

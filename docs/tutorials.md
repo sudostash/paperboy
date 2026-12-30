@@ -547,7 +547,8 @@ originals stay as they are. Each file is handled on its own: one that fails, lik
 password-protected file in the video, is reported and the rest still run. If some
 copies already exist, nothing runs until you say to replace them. Your AI app shows
 progress as each file finishes. In the app, **Build a workflow** does the same with
-steps you pick from a menu.
+steps you pick from a menu, on up to 1,000 PDFs of a folder at a time. If some weren't
+reached, **Run the other** button under the results carries on with them.
 
 Video: [`batch.webm`](https://github.com/sudostash/paperboy/releases/download/demo-videos/batch.webm)
 

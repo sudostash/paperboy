@@ -7,6 +7,10 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- A workflow in the app runs on **up to 1,000 PDFs of a folder** at a time, not 100, and goes
+  on for up to 12 hours instead of 30 minutes, so a big folder can run overnight. Of more
+  than 100 results, the ones to look at are listed first. PDFs picked one by one, and the
+  `batch_process` tool, still take up to 100.
 - **Let me check each item first**, in a workflow's Redact step in the app: the workflow
   stops at each PDF, lists what it found and marks it on the pages. Untick what should stay;
   **Find it too** adds a name, an address or anything else it doesn't recognise, and looks

@@ -7,6 +7,7 @@ at an AI agent: it cannot read or write outside the configured sandbox.
 from __future__ import annotations
 
 import os
+from collections.abc import Iterable
 from pathlib import Path
 
 from .config import Settings
@@ -53,6 +54,33 @@ def same_file(a: Path, b: Path) -> bool:
         return os.path.samefile(a, b)
     except OSError:  # either side does not exist yet
         return False
+
+
+class SameFiles:
+    """Paths, to ask whether one of them names the same file as another (as same_file
+    says), without comparing it with each."""
+
+    def __init__(self, paths: Iterable[Path] = ()) -> None:
+        self._paths: set[Path] = set()
+        self._ids: set[tuple[int, int]] = set()
+        for path in paths:
+            self.add(path)
+
+    def add(self, path: Path) -> None:
+        self._paths.add(path)
+        if (found := self._id(path)) is not None:
+            self._ids.add(found)
+
+    def __contains__(self, path: Path) -> bool:
+        return path in self._paths or self._id(path) in self._ids
+
+    @staticmethod
+    def _id(path: Path) -> tuple[int, int] | None:
+        try:
+            info = os.stat(path)
+        except OSError:  # it does not exist yet
+            return None
+        return info.st_dev, info.st_ino
 
 
 def prepare_output(

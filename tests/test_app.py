@@ -1370,11 +1370,31 @@ def test_an_empty_folder_says_how_to_include_its_subfolders(api, tmp_path):
 
 
 def test_a_folder_with_too_many_pdfs_is_refused(api, tmp_path, monkeypatch):
-    monkeypatch.setattr(server, "BATCH_MAX_FILES", 2)
+    monkeypatch.setattr(A, "MAX_PDFS", 2)
     for n in range(3):
         _make_pdf_at(tmp_path / f"{n}.pdf")
     reply = api.run("batch_process", {"folder": str(tmp_path), "steps": WATERMARK})
     assert "has 3 PDFs; a workflow can run on at most 2" in reply["error"]
+
+
+def test_a_folder_of_more_than_an_ai_may_have_runs(api, tmp_path, monkeypatch):
+    monkeypatch.setattr(server, "_run_plan", lambda src, plan, out, *a: {
+        "steps": [], "password_protected": False, "permissions_restricted": False,
+        "user_password_changed": False})
+    first = _make_pdf_at(tmp_path / "0.pdf").read_bytes()
+    for n in range(1, 1000):
+        (tmp_path / f"{n}.pdf").write_bytes(first)
+    args = {"folder": str(tmp_path), "steps": WATERMARK}
+    assert api.run("batch_process", args)["result"]["done"] == 1000
+    assert server._BATCH_LIMITS.get() is None                          # for that run only
+    (tmp_path / "1000.pdf").write_bytes(first)
+    assert "has 1001 PDFs; a workflow can run on at most 1,000. Choose a smaller folder" in \
+        api.run("batch_process", args)["error"]
+
+
+def test_pdfs_picked_one_by_one_are_still_at_most_100(api, tmp_path):
+    reply = api.run("batch_process", {"input_paths": ["a.pdf"] * 101, "steps": WATERMARK})
+    assert "100" in reply["error"]
 
 
 def test_a_folder_too_big_to_list_is_refused(api, tmp_path, monkeypatch):
@@ -2061,7 +2081,7 @@ def test_a_pdf_that_failed_is_tried_again(api, monthly):
 
 def test_the_most_pdfs_counts_only_those_to_run(api, monthly, monkeypatch):
     wf, folder = monthly
-    monkeypatch.setattr(server, "BATCH_MAX_FILES", 2)
+    monkeypatch.setattr(A, "MAX_PDFS", 2)
     for name in ("feb.pdf", "mar.pdf"):
         _make_pdf_at(folder / name)
     assert run_saved(api, wf)["result"]["done"] == 2                    # with jan, three

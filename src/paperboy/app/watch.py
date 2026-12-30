@@ -29,7 +29,7 @@ logger = logging.getLogger("paperboy.app")
 EVERY_S = 3.0          # between two looks at the folders
 QUIET_S = 6.0          # a PDF is run once it hasn't changed for this long
 RETRY_S = (10.0, 600.0)      # until a run that couldn't start is tried again: first, at most
-MAX_AT_ONCE = 100      # PDFs given to one run (as batch_process); the rest at the next look
+MAX_AT_ONCE = 100      # PDFs given to one run; the rest at the next look, so news comes
 NEWS_S = 60.0          # what was done is told by then, though more is still arriving
 MAX_SHOWN = 200        # results kept to show for each folder (the latest)
 

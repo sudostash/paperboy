@@ -49,16 +49,17 @@ def _record(path: Path, root: Path, info: os.stat_result) -> dict | None:
 
 
 def list_pdfs(settings: Settings, folder: Path | None = None, recursive: bool = True,
-              max_results: int = 200) -> PdfListResult:
+              max_results: int = 200, most: int = MAX_RESULTS) -> PdfListResult:
     """PDFs in *folder* (default: the root), and in its subfolders if *recursive*,
-    sorted by path, with their size and when they were last changed."""
+    sorted by path, with their size and when they were last changed. *most*: the
+    max_results allowed (more where the list isn't for an assistant to read)."""
     root = settings.root
     if root is None:
         raise PdfUserError("Listing files needs PAPERBOY_ROOT, the folder the server may "
                            "use; it isn't set")
     if isinstance(max_results, bool) or not isinstance(max_results, int) \
-            or not 1 <= max_results <= MAX_RESULTS:
-        raise PdfUserError(f"max_results must be 1 to {MAX_RESULTS}")
+            or not 1 <= max_results <= most:
+        raise PdfUserError(f"max_results must be 1 to {most}")
     start = folder or root
     if not start.is_dir():
         raise PdfUserError(f"Not a folder: {start}")

@@ -1,6 +1,7 @@
 """batch_process: the same steps on many PDFs, each file on its own."""
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import sys
@@ -560,3 +561,32 @@ def test_a_processed_folder_leading_elsewhere_doesnt_stop_a_batch_saved_in_anoth
     with pytest.raises(S.ToolError, match="outside"):
         S.batch_process(NUMBERS, folder=str(folder))
     assert list(elsewhere.iterdir()) == []
+
+
+def test_a_batch_may_be_given_other_limits(folder, monkeypatch):
+    """The app's, for its own user; an AI's calls never set them."""
+    token = S._BATCH_LIMITS.set((1, 60))
+    try:
+        with pytest.raises(S.ToolError, match="has 2 PDFs; a batch can process at most 1"):
+            S.batch_process(NUMBERS, folder=str(folder))
+        S._BATCH_LIMITS.set((2, 0))
+        assert S.batch_process(NUMBERS, folder=str(folder))["stopped"] == \
+            "The batch took over 0 minutes"
+        monkeypatch.setattr(S, "_clock", itertools.chain([0], itertools.repeat(50_000)).__next__)
+        S._BATCH_LIMITS.set((2, 43_200))
+        assert S.batch_process(NUMBERS, folder=str(folder), overwrite=True)["stopped"] == \
+            "The batch took over 12 hours"
+    finally:
+        S._BATCH_LIMITS.reset(token)
+
+
+def test_a_folder_lists_more_for_the_app_than_for_an_ai(folder, monkeypatch):
+    asked, real = [], S.engine.list_pdfs
+    monkeypatch.setattr(S.engine, "list_pdfs", lambda *a: asked.append(a[3:]) or real(*a))
+    S.batch_process(NUMBERS, folder=str(folder))
+    token = S._BATCH_LIMITS.set((1000, 60))
+    try:
+        S.batch_process(NUMBERS, folder=str(folder), overwrite=True)
+    finally:
+        S._BATCH_LIMITS.reset(token)
+    assert asked == [(1000, 1000), (10_000, 10_000)]
