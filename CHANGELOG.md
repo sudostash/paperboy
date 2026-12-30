@@ -13,7 +13,11 @@ All notable changes to this project are documented here. The format follows
   builder, and isn't saved or run until you say so. New `Api.workflow_to_share`,
   `Api.share_workflow`, `Api.open_shared_workflow` and `paperboy.app.share`.
 - A workflow in the app runs on **up to 1,000 PDFs of a folder** at a time, not 100, and goes
-  on for up to 12 hours instead of 30 minutes, so a big folder can run overnight. Of more
+  on for up to 12 hours instead of 30 minutes, so a big folder can run overnight. A Mac is
+  kept from going to sleep by itself meanwhile (closing a laptop's lid still does it). What
+  a saved workflow has done is kept as it goes, so if Paperboy or the computer stops
+  part-way, **Run now** carries on from there. Closing the window during a run asks first,
+  then stops it after the step it's on; it used to go on unseen. Of more
   than 100 results, the ones to look at are listed first. PDFs picked one by one, and the
   `batch_process` tool, still take up to 100.
 - **Let me check each item first**, in a workflow's Redact step in the app: the workflow

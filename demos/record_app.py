@@ -74,6 +74,9 @@ class Picker(Api):
     def choose_folder(self):
         return self.picks.pop(0)
 
+    def choose_save(self, suggested="", near=""):
+        return self.picks.pop(0)
+
     def _notify(self, *news):
         """No notification on the screen of whoever records it."""
 
@@ -342,6 +345,20 @@ def play(page, folder: Path, pause: float, api: Api) -> None:
     film.click("[data-watch]")
     film.point("[data-notify]")                    # the system's notifications, which aren't filmed
     film.wait(2)
+
+    # Shared as a file, and opened as someone given it would: in the builder, not run.
+    given = folder / "Reports to send.paperboy"
+    api.picks[:0] = [str(given), [str(given)]]
+    film.click("[data-share]")
+    film.point("[data-share-holds]")
+    film.wait(2.5)
+    film.click("[data-share-save]")
+    page.wait_for_selector("[data-share-panel] [role=status]:not(:empty)")
+    film.wait(2)
+    film.click("[data-open-shared]")
+    page.wait_for_selector("[data-shared-notice]")
+    film.point("[data-shared-notice]")
+    film.wait(3)
 
     # Personal data and a name redacted from every PDF of a folder: one has them, one
     # doesn't (no matches, and no copy), and one is a scan, whose words can't be searched,
