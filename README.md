@@ -239,9 +239,13 @@ left watching its folder.
   add to its folder, with no more clicks, and lists what it did there. A PDF is run once it
   hasn't changed for 6 seconds and has its end, so one still being copied isn't read half
   written; one that stays unfinished is named on the card. It does what **Run now** does: only PDFs the workflow hasn't done, and never over
-  a file that's already there; one that fails is tried again only when it changes. The first
-  look runs whatever is waiting in the folder. It's off until you turn it on, works only
-  while Paperboy is open, and is off again when you next open it. A workflow that replaces
+  a file that's already there; one that fails is tried again only when it changes, or when you next open Paperboy. The first
+  look runs whatever is waiting in the folder. It's off until you turn it on, and works only
+  while Paperboy is open. Once on, it stays on until you click **Stop watching**: when you
+  next open Paperboy it carries on, starting with the PDFs added while it was closed. It
+  ends by itself, and says why on the card, if the workflow can no longer
+  run on its own (you add a password to its steps, say). With two copies of Paperboy open on a Mac or Linux, only one of them
+  watches for a workflow. A workflow that replaces
   files, needs a password typed or uses a picture can't be watched, nor can two whose results
   would go round between their folders without end.
 - **Review personal data:** drop a PDF (a bank statement, say) and click **Find personal

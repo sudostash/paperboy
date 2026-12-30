@@ -81,6 +81,18 @@ class Picker(Api):
         return True
 
 
+def reopen(page, api: Api, meanwhile) -> None:
+    """Close the app and open it again, as far as its watched folders and its page know,
+    with *meanwhile* called in between."""
+    api._close()
+    api._saved = type(api._saved)(api._saved.directory)
+    meanwhile()
+    api._resume_watching()
+    page.reload()
+    page.wait_for_selector("#menu button[data-view=saved]:has-text('watching 1')")
+    page.evaluate(POINTER)
+
+
 def workspace() -> Path:
     """A short-named folder, so the paths the app shows read well."""
     base = "/tmp" if Path("/tmp").is_dir() else None
@@ -171,7 +183,7 @@ SIGNATURE = (0.1, 0.435, 0.5, 0.519)
 COURIER = (0.274, 0.17, 0.58, 0.196)                   # on page 2: her name and phone
 
 
-def play(page, folder: Path, pause: float) -> None:
+def play(page, folder: Path, pause: float, api: Api) -> None:
     film = Film(page, pause)
     page.evaluate(POINTER)
     film.wait(2)
@@ -316,6 +328,14 @@ def play(page, folder: Path, pause: float) -> None:
     film.click("[data-watch-status] summary")
     film.point("[data-watch-status] .workflow-files")
     film.wait(3)
+    # Paperboy closed, a PDF added meanwhile, and Paperboy opened again: it carries on.
+    reopen(page, api, lambda: demo_pdfs.build(["case-file.pdf"], folder / "To send"))
+    film.wait(1.5)
+    film.click("#menu button[data-view=saved]")
+    page.wait_for_selector(".watching:has-text('new PDF done')", timeout=60_000)
+    film.click("[data-watch-status] summary")
+    film.point("[data-watch-status] .workflow-files")
+    film.wait(3)
     film.click("[data-watch]")
 
     # A name and personal data redacted from every PDF of a folder: one has them, one
@@ -379,7 +399,7 @@ def record(out: Path = OUT, headed: bool = False, pause: float = 1.0,
         errors: list[str] = []
         page.on("pageerror", lambda e: errors.append(str(e)))
         app_harness.load(page, api)
-        play(page, folder, pause)
+        play(page, folder, pause, api)
         context.close()                # finishes the video
         if errors:
             raise RuntimeError(f"app page errors: {errors}")

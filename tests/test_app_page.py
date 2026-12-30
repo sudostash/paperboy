@@ -2443,6 +2443,22 @@ def test_a_watched_folder_runs_pdfs_as_they_are_added(app, tmp_path, monkeypatch
     assert app.api.watching() == {}
 
 
+def test_a_folder_watched_when_the_app_closed_is_shown_watched_when_it_opens(app, tmp_path):
+    folder = tmp_path / "in"
+    folder.mkdir()
+    wf = app.api.save_workflow("Small", [{"tool": "optimize_pdf"}],
+                               {"folder": str(folder)})["saved"]["id"]
+    app.api._saved.watch(wf)                       # as the app left it
+    app.api._resume_watching()
+    app.reload()                                   # the page opens
+    app.wait_for_selector("#menu [data-view=saved]:has-text('(watching 1)')")
+    open_saved(app)
+    assert card(app, "Small").locator("[data-watch]").inner_text() == "Stop watching"
+    card(app, "Small").locator("[data-watch]").click()
+    app.wait_for_selector(".watching", state="detached")
+    assert app.api._saved.watched() == []
+
+
 def test_a_folder_that_cant_be_watched_says_why(app, tmp_path):
     folder = tmp_path / "in"
     folder.mkdir()

@@ -15,7 +15,8 @@ still holds.)
 A workflow the user saves is kept on this computer (saved.py): its steps and options,
 never a password. What comes back from disk is checked again, since a file there may
 have been edited by anything. While the app is open it can watch a saved workflow's
-folder and run it on the PDFs added there (watch.py), if the user turns that on.
+folder and run it on the PDFs added there (watch.py), if the user turns that on; it stays
+on when the app is closed and opened again.
 
 Review personal data works as the MCP server's review page does: Python finds the data
 and keeps what it found; the page says only which of those items to redact, and the
@@ -152,7 +153,8 @@ class Api:
         self._trial: tempfile.TemporaryDirectory | None = None   # what "Try it" last made
         self._stop = threading.Event()        # set to stop the running workflow
         self._saved = saved.Store(workflows or saved.default_dir())   # saved workflows
-        self._watcher = watch.Watcher(self._waiting, self._run_watched, _whole)
+        self._watcher = watch.Watcher(self._waiting, self._run_watched, _whole,
+                                      ended=self._saved.watch_ended)
         self._watch_running: str | None = None      # the watched workflow running now, if any
 
     # --- set up by the window -------------------------------------------------------
@@ -470,6 +472,8 @@ class Api:
         def note(done: int, total: int, message: str) -> None:
             with self._lock:
                 self._progress = {"done": done, "total": total, "message": message}
+            if watched is not None and not self._saved.holds(watched):
+                self._stop.set()                 # turned off in another copy of the app
         reporting = server._PROGRESS.set(note)
         listing = server._LIST_ROOT.set(chosen)
         saving = server._BATCH_OWN_FOLDER.set(own)
@@ -607,12 +611,23 @@ class Api:
     @_own_page
     def watch_workflow(self, workflow_id: str, on: bool) -> dict:
         """Watch a saved workflow's folder, running it on each PDF added there, or stop.
+        It stays on, whenever the app is open, until it's stopped.
         {"watching": what watching() says} or {"error": why it can't be}."""
         if not on:
-            self._watch_no_more(workflow_id)
-            return {"watching": self._watcher.state()}
+            forgotten = self._watch_no_more(workflow_id)
+            return {"watching": self._watcher.state(), **({} if forgotten else {
+                "error": "It has stopped, but that couldn't be saved: Paperboy will watch the "
+                         "folder again when it next opens"})}
         try:
-            self._watcher.start(workflow_id)
+            # Before it's kept as watched: the others watched would see it, and end.
+            self._not_in_circles(workflow_id, self._watched(workflow_id))
+            self._saved.watch(workflow_id)       # or another copy of the app has it
+            try:
+                self._watcher.start(workflow_id)
+            except BaseException:
+                if not self._watcher.on(workflow_id):
+                    self._saved.unwatch(workflow_id)
+                raise
         except (PdfUserError, _server().ToolError) as exc:
             return {"error": _in_app_words(str(exc))}
         return {"watching": self._watcher.state()}
@@ -622,13 +637,34 @@ class Api:
         """The workflows whose folders are watched (see watch.Watcher.state)."""
         return self._watcher.state()
 
-    def _watch_no_more(self, workflow_id: str) -> None:
+    def _resume_watching(self) -> None:
+        """Watch again the folders that were watched when the app was last open."""
+        for workflow_id in self._saved.watched():
+            self._watcher.resume(workflow_id)
+
+    def _close(self) -> None:
+        """The window has closed: watch nothing more, though a tool the user started may
+        be finishing, so that another copy of the app can."""
+        for workflow_id in self._watcher.state():
+            self._watcher.stop(workflow_id)
+        with self._lock:
+            if self._watch_running is not None:
+                self._stop.set()
+        self._saved.let_go()
+
+    def _watch_no_more(self, workflow_id: str) -> bool:
+        """Turn a watch off; False if it will be on again when the app next opens."""
         if not isinstance(workflow_id, str):
-            return
+            return True
         self._watcher.stop(workflow_id)          # no run of it starts now
+        try:
+            forgotten = self._saved.unwatch(workflow_id)
+        except PdfUserError:                     # it isn't an id
+            return True
         with self._lock:
             if self._watch_running == workflow_id:
                 self._stop.set()                 # the one going ends after its step
+        return forgotten
 
     def _watched(self, workflow_id: str) -> dict:
         """A saved workflow, as its folder is watched: only one that runs by itself, and
@@ -636,6 +672,8 @@ class Api:
         try:
             wf = self._described(self._saved.get(workflow_id), self._steps())
         except PdfUserError as exc:
+            if isinstance(workflow_id, str) and self._saved.exists(workflow_id):
+                raise PdfUserError("This saved workflow couldn't be read") from None
             raise watch.Unwatchable(str(exc)) from None
         if not wf["options"].get("folder"):
             raise watch.Unwatchable("Choose the folder to watch: open the workflow, choose its "
@@ -650,9 +688,11 @@ class Api:
 
     def _waiting(self, workflow_id: str) -> dict[str, list[int]]:
         """The PDFs a watched workflow would run on, new or not, each with its size and
-        time of change."""
+        time of change; less those a watch has found nothing in, as they are now."""
         from ..paths import resolve
         server, wf = _server(), self._watched(workflow_id)
+        if not self._saved.still_watched(workflow_id):
+            raise watch.Unwatchable("Watching was turned off in another open copy of Paperboy")
         options = wf["options"]
         folder = resolve(options["folder"], self._settings)
         listing = server._LIST_ROOT.set(folder)
@@ -667,14 +707,20 @@ class Api:
             server._BATCH_OWN_FOLDER.reset(saving)
             server._LIST_ROOT.reset(listing)
         self._not_in_circles(workflow_id, wf)
-        return {str(f): mark for f in files if (mark := done.mark(f))}
+        found = {str(f): mark for f in files if (mark := done.mark(f))}
+        if (tried := self._saved.tried(workflow_id)):
+            steps = done.digest(self._fingerprinted(wf["steps"]))
+            found = {f: mark for f, mark in found.items()
+                     if tried.get(done.digest(f)) != {"source": mark, "steps": steps}}
+        return found
 
     def _not_in_circles(self, workflow_id: str, wf: dict) -> None:
         """Refuse to watch a workflow whose results would come back to it, through the
         others watched: each would run on the other's results without end."""
         flows = {workflow_id: self._flow(wf)}
-        for other, state in self._watcher.state().items():
-            if other != workflow_id and state["watching"]:
+        others = {i for i, state in self._watcher.state().items() if state["watching"]}
+        for other in others.union(self._saved.watched()):     # another copy's, too
+            if other != workflow_id:
                 try:
                     flows[other] = self._flow(self._watched(other))
                 except PdfUserError:             # it ends, or runs nothing, by itself
@@ -706,9 +752,26 @@ class Api:
 
     def _run_watched(self, workflow_id: str, paths: list[str]) -> dict:
         wf = self._watched(workflow_id)
-        return self._run("batch_process", {**wf["options"], "steps": wf["steps"],
-                                           "workflow": workflow_id, "only": paths},
-                         watched=workflow_id)
+        before = {p: done.mark(Path(p)) for p in paths}
+        reply = self._run("batch_process", {**wf["options"], "steps": wf["steps"],
+                                            "workflow": workflow_id, "only": paths},
+                          watched=workflow_id)
+        fruitless = []
+        for f in reply.get("result", {"files": []})["files"]:
+            if f["status"] not in ("failed", "no_matches"):
+                continue
+            if done.mark(Path(f["input"])) != before.get(f["input"]):
+                f["unsettled"] = True            # a disk disconnected, say: not the PDF's fault
+            elif f["status"] == "no_matches":
+                fruitless.append(f["input"])
+        if fruitless:
+            steps = done.digest(self._fingerprinted(wf["steps"]))
+            try:
+                self._saved.note_tried(workflow_id, {
+                    done.digest(p): {"source": before[p], "steps": steps} for p in fruitless})
+            except PdfUserError as exc:          # they're run again when the app next opens
+                logger.warning("What a watch tried couldn't be kept: %s", exc)
+        return reply
 
     @staticmethod
     def _out_of_order(steps: list, known: dict) -> str | None:

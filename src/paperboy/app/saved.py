@@ -19,12 +19,23 @@ is renamed: earlier results are still its own, and never another's.
 Beside a workflow's file is a record of what it has done (see done.py), so that running
 it again runs only what's new. Deleting the workflow deletes it.
 
+While its folder is watched there is also an empty file beside it, "<id>.watch", so that
+the app watches it again when it next opens. The copy of the app that watches a folder
+holds a lock on that file, so two copies open at once don't both run the same PDFs: the
+system lets go of the lock when that copy closes, however it closes. (On Windows, or a disk
+without locks, there is none.) The file going is how one copy learns that another turned the
+watch off. "<id>.tried" has the PDFs in which a watch found nothing to redact, as
+fingerprints, so they aren't searched again each time the app opens; it goes when the watch
+is turned off.
+
 Saves are one at a time within one app (a lock); two apps open on one folder at once
 could each save a workflow of the same name, shown twice, never a half-written file.
 """
 from __future__ import annotations
 
+import errno
 import json
+import logging
 import os
 import re
 import stat
@@ -37,6 +48,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from ..errors import PdfUserError
+
+try:
+    import fcntl
+except ImportError:        # Windows: watches are kept, but two copies may both run one
+    fcntl = None
+
+logger = logging.getLogger("paperboy.app")
 
 FORMAT = "paperboy-workflow"
 VERSION = 1
@@ -52,6 +70,8 @@ MAX_SCANNED = 5000         # directory entries looked at when listing
 ENV = "PAPERBOY_WORKFLOWS_DIR"   # puts them somewhere else (and keeps tests out of $HOME)
 _ID = re.compile(r"[0-9a-f]{32}")
 _DIGEST = _ID              # done.digest's, which are as long
+# What a disk without locks answers (or one whose lock service is down).
+_NO_LOCKS = {errno.ENOLCK, errno.ENOTSUP, errno.EOPNOTSUPP}
 _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 # What some system doesn't allow in a folder's name, and names Windows keeps for itself.
 _NOT_IN_FOLDER = re.compile(r'[\\/:*?"<>|]')
@@ -243,12 +263,32 @@ def _done(entries) -> dict[str, dict]:
             and _is_unsearched(e.get("unsearched"))}
 
 
+def _same_file(fd: int, path: Path) -> bool:
+    """Whether an open file is still the one at *path*."""
+    try:
+        return os.path.samestat(os.fstat(fd), path.lstat())
+    except OSError:
+        return False
+
+
+def _tried(entries) -> dict[str, dict]:
+    """The PDFs a watch tried, as read from disk: the entries that are right."""
+    if not isinstance(entries, dict):
+        return {}
+    return {key: {"source": e["source"], "steps": e["steps"]} for key, e in entries.items()
+            if _DIGEST.fullmatch(key) and isinstance(e, dict) and _is_mark(e.get("source"))
+            and isinstance(e.get("steps"), str) and _DIGEST.fullmatch(e["steps"])}
+
+
 class Store:
     """The saved workflows in one folder (made when the first is saved)."""
 
     def __init__(self, directory: Path) -> None:
         self.directory = Path(directory)
         self._lock = threading.Lock()
+        self._watch_lock = threading.Lock()
+        self._held: dict[str, int] = {}       # the .watch files this copy has locked
+        self._closed = False                  # the app is closing: it takes no more
 
     def _path(self, workflow_id) -> Path:
         if not isinstance(workflow_id, str) or not _ID.fullmatch(workflow_id):
@@ -386,6 +426,7 @@ class Store:
                 self._done_path(workflow_id).unlink(missing_ok=True)
             except OSError:           # it names nothing, and no other workflow reads it
                 pass
+        self.unwatch(workflow_id)
 
     # --- what a workflow has done -----------------------------------------------------
 
@@ -395,24 +436,173 @@ class Store:
 
     def done(self, workflow_id) -> dict[str, dict]:
         """What a workflow has done (see done.Run): {} if nothing, or it can't be read."""
+        return _done(self._entries(self._done_path(workflow_id)))
+
+    @staticmethod
+    def _entries(path: Path):
         try:
-            raw = _read_plain(self._done_path(workflow_id), MAX_DONE_BYTES)
-            return _done(json.loads(raw.decode("utf-8")))
+            return json.loads(_read_plain(path, MAX_DONE_BYTES).decode("utf-8"))
         except (PdfUserError, OSError, ValueError, RecursionError):
-            return {}
+            return None
 
     def note_done(self, workflow_id, new: dict[str, dict]) -> None:
         """Add to what a workflow has done; the oldest are forgotten past MAX_DONE. One
         deleted while it ran keeps nothing."""
-        path = self._done_path(workflow_id)
+        self._add(workflow_id, self._done_path(workflow_id), self.done, new)
+
+    def _add(self, workflow_id, path: Path, read, new: dict[str, dict]) -> None:
         with self._lock:
             if not self._path(workflow_id).exists():
                 return
-            kept = self.done(workflow_id)
+            kept = read(workflow_id)
             for key in new:           # done again: now among the latest
                 kept.pop(key, None)
             entries = list({**kept, **new}.items())[-MAX_DONE:]
             self._write(path, json.dumps(dict(entries)).encode())
+
+    # --- whether its folder is watched ------------------------------------------------
+
+    def _watch_path(self, workflow_id) -> Path:
+        return self._path(workflow_id).with_suffix(".watch")
+
+    def watched(self) -> list[str]:
+        """The ids of the workflows whose folders were being watched, whether or not they
+        can be read just now."""
+        ids = []
+        try:
+            with os.scandir(self.directory) as entries:
+                for looked, entry in enumerate(entries, 1):
+                    if looked > MAX_SCANNED:
+                        break
+                    workflow_id, ext = os.path.splitext(entry.name)
+                    if (ext == ".watch" and _ID.fullmatch(workflow_id)
+                            and entry.is_file(follow_symlinks=False)
+                            and self.exists(workflow_id)):
+                        ids.append(workflow_id)
+        except OSError:                       # nothing saved yet, or it can't be listed
+            pass
+        return sorted(ids)
+
+    def watch(self, workflow_id) -> None:
+        """Keep that a workflow's folder is watched, by this copy of the app. Raises if
+        another copy is watching it."""
+        path = self._watch_path(workflow_id)
+        try:
+            for _ in range(3):                # another copy may turn it off in between
+                if self._take(workflow_id, path, os.O_CREAT):
+                    return
+        except OSError:
+            pass
+        raise PdfUserError("Paperboy couldn't save to its folder for workflows "
+                           f"({self.directory})")
+
+    def _tried_path(self, workflow_id) -> Path:
+        return self._path(workflow_id).with_suffix(".tried")
+
+    def tried(self, workflow_id) -> dict[str, dict]:
+        """The PDFs its watch found nothing in, by a digest of each one's path: what each
+        was then ("source") and a digest of the steps ("steps")."""
+        return _tried(self._entries(self._tried_path(workflow_id)))
+
+    def note_tried(self, workflow_id, new: dict[str, dict]) -> None:
+        """Add to the PDFs its watch found nothing in, while it's on."""
+        if self.holds(workflow_id):
+            self._add(workflow_id, self._tried_path(workflow_id), self.tried, new)
+
+    def exists(self, workflow_id) -> bool:
+        """Whether a workflow is saved, even if it can't be read just now."""
+        try:
+            self._path(workflow_id).lstat()
+        except FileNotFoundError:
+            return False
+        except OSError:
+            pass
+        return True
+
+    def holds(self, workflow_id) -> bool:
+        """Whether this copy is watching it still: it hasn't been turned off elsewhere."""
+        with self._watch_lock:
+            fd = self._held.get(workflow_id)
+            path = self._watch_path(workflow_id)
+            return path.exists() if fcntl is None else fd is not None and _same_file(fd, path)
+
+    def still_watched(self, workflow_id) -> bool:
+        """Whether a workflow's folder is still to be watched, and by this copy: False if
+        it was turned off (here or in another copy); raises if another copy has it."""
+        try:
+            return self._take(workflow_id, self._watch_path(workflow_id), 0)
+        except FileNotFoundError:
+            return False
+        except OSError:
+            raise PdfUserError("Paperboy couldn't read its folder for workflows "
+                               f"({self.directory})") from None
+
+    def _take(self, workflow_id: str, path: Path, create: int) -> bool:
+        """Lock a .watch file, if it isn't locked by this copy already. False if it was
+        deleted, or replaced, before it was locked."""
+        with self._watch_lock:
+            if self._closed:
+                raise PdfUserError("Paperboy is closing")
+            if (fd := self._held.get(workflow_id)) is not None:
+                if _same_file(fd, path):
+                    return True
+                os.close(self._held.pop(workflow_id))
+            fd = os.open(path, os.O_RDWR | create | _NOFOLLOW | getattr(os, "O_NONBLOCK", 0),
+                         0o600)
+            try:
+                if fcntl is None:
+                    return True
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    raise PdfUserError("Another open copy of Paperboy is watching this "
+                                       "folder") from None
+                except OSError as exc:
+                    if exc.errno not in _NO_LOCKS:
+                        raise
+                if not _same_file(fd, path):
+                    return False
+                self._held[workflow_id], fd = fd, None
+                return True
+            finally:
+                if fd is not None:
+                    os.close(fd)
+
+    def unwatch(self, workflow_id) -> bool:
+        """Forget that a workflow's folder is watched, in every copy of the app. False if
+        that couldn't be saved: it will be watched again when the app next opens."""
+        path = self._watch_path(workflow_id)
+        with self._watch_lock:
+            try:
+                path.unlink(missing_ok=True)
+                forgotten = True
+            except OSError:
+                logger.warning("A workflow's folder will be watched again: %s couldn't be "
+                               "deleted", path.name)
+                forgotten = False
+            if (fd := self._held.pop(workflow_id, None)) is not None:
+                os.close(fd)
+        try:
+            self._tried_path(workflow_id).unlink(missing_ok=True)
+        except OSError:               # they are run again only once they change
+            pass
+        return forgotten
+
+    def watch_ended(self, workflow_id) -> None:
+        """Forget a watch that ended by itself, unless another copy has it now."""
+        try:
+            if self.still_watched(workflow_id):
+                self.unwatch(workflow_id)
+        except PdfUserError:
+            pass
+
+    def let_go(self) -> None:
+        """Stop holding what this copy watches, as the app closes: another copy may watch
+        it, and it is watched again when the app next opens."""
+        with self._watch_lock:
+            self._closed = True
+            while self._held:
+                os.close(self._held.popitem()[1])
 
 
 __all__ = ["ENV", "FORMAT", "MAX_BYTES", "MAX_NAME", "MAX_SAVED", "MAX_STEPS", "OPTIONS",

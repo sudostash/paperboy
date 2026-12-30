@@ -1,11 +1,14 @@
 """Watching saved workflows' folders: a PDF added to one is run through its workflow.
 
 A folder is looked at every few seconds, while the app is open and the user has watching
-on (it is never on by itself: not when a workflow is saved, nor when the app opens again).
+on. It is never on by itself when a workflow is saved; once turned on it stays on, through
+closing the app and opening it again (saved.py keeps that), until it's turned off or can't
+go on.
 A PDF is run once it has been left alone for some seconds and has an end, so one still being
 copied or downloaded isn't read half-written, and it is run as "Run now" would run it: only
-if the workflow hasn't done it yet, and never over a file already there. One that failed, or
-in which nothing was found to redact, isn't tried again until it changes. When a run can't
+if the workflow hasn't done it yet, and never over a file already there. One that failed isn't
+tried again until it changes or the app next opens (what was wrong may be put right by
+then); one with nothing to redact, until it or the workflow's steps change. When a run can't
 start at all (its results folder can't be used, say), the PDFs are tried one by one, each
 again later.
 """
@@ -49,13 +52,16 @@ class Watcher:
 
     *look(id)* gives the PDFs a workflow would run on now, each with a mark that changes
     when the file does; *run(id, paths)* runs it on those and gives the Api's reply, with
-    "busy" set if it couldn't start because something else is running. Both raise
+    "busy" set if it couldn't start because something else is running, and a file's
+    "unsettled" set if it wasn't the same all through its run. Both raise
     Unwatchable to end the watch, or another PdfUserError to say what's wrong meanwhile.
+    *ended(id)* is told of a watch that ended by itself.
     *whole(path)* says whether a PDF that has settled is all there."""
 
     def __init__(self, look: Callable, run: Callable, whole: Callable = lambda path: True,
-                 every: float | None = None, quiet: float | None = None) -> None:
-        self._look, self._run, self._whole = look, run, whole
+                 every: float | None = None, quiet: float | None = None,
+                 ended: Callable = lambda workflow_id: None) -> None:
+        self._look, self._run, self._whole, self._on_end = look, run, whole, ended
         self._every = EVERY_S if every is None else every
         self._quiet = QUIET_S if quiet is None else quiet
         self._lock = threading.Lock()
@@ -67,6 +73,11 @@ class Watcher:
     def start(self, workflow_id: str) -> None:
         """Watch a workflow's folder, from now. Raises if it can't be."""
         self._look(workflow_id)
+        self.resume(workflow_id)
+
+    def resume(self, workflow_id: str) -> None:
+        """Watch it as when the app was last open: if its folder can't be read now (a disk
+        not connected yet, say), that's said, and it is looked at again."""
         with self._lock:
             self._ended.pop(workflow_id, None)
             self._watched.setdefault(workflow_id, _Watched())
@@ -135,6 +146,7 @@ class Watcher:
                 if self._watched.get(workflow_id) is w:
                     del self._watched[workflow_id]
                     self._ended[workflow_id] = str(exc)
+                    self._on_end(workflow_id)
         except PdfUserError as exc:
             w.unread = str(exc)
         except Exception:                         # the watch goes on, whatever a file did
@@ -168,7 +180,8 @@ class Watcher:
             for f in rows:
                 if f["input"] not in w.seen or f["status"] == "not_run":
                     continue
-                w.tried[f["input"]] = w.seen[f["input"]][0]
+                if not f.get("unsettled"):    # it went, or changed, as it was run
+                    w.tried[f["input"]] = w.seen[f["input"]][0]
                 w.held.pop(f["input"], None)
                 if f.get("why") != "done":        # done before it was watched is no news
                     w.files.pop(f["input"], None)
