@@ -207,7 +207,8 @@ left watching its folder.
   Redact step (or in Redact, for one PDF). Tick **Let me check each item first** in the step
   and the workflow stops at each PDF, lists what it found and marks it on the pages: untick
   what should stay, and add a name or an address it doesn't recognise (**Find it too** looks
-  for it in this PDF and those after it). **Skip this PDF** saves no copy of it. What you
+  for it in this PDF and those after it). A comment or form field goes whole if part of it
+  does, and up to 1,000 items can be checked in one PDF. **Skip this PDF** saves no copy of it. What you
   add isn't kept once the workflow has run. A workflow that asks can't watch a folder.
   Without that box, all that's found is removed without showing you
   each item, so check the copies before sharing: names and addresses aren't recognised

@@ -16,7 +16,7 @@ from ..errors import PdfUserError, Stopped
 
 WAIT_S = 0.2             # how often a run waiting for an answer looks whether it's stopped
 MAX_WORDS = 20           # words the user adds while reviewing, in one run
-MAX_SHOWN = 1000         # items shown for one PDF, those of the words added included
+MAX_SHOWN = 2000         # items shown for one PDF, those of the words added included
 GONE = "This review is over"
 
 
@@ -30,7 +30,8 @@ class Reviewer:
         self._lock = threading.Lock()
         self._asked: dict | None = None
 
-    def ask(self, path, password, found, pages_without_text, look, more) -> tuple[list, list]:
+    def ask(self, path, password, found, pages_without_text, look, more
+            ) -> tuple[list, list] | None:
         asked = {"token": secrets.token_urlsafe(16), "path": path, "password": password,
                  "found": list(found), "without": pages_without_text, "look": look,
                  "more": more, "approved": None, "answered": threading.Event()}
@@ -46,6 +47,8 @@ class Reviewer:
             with self._lock:
                 self._asked = None
         approved = asked["approved"]
+        if approved is None:                     # skipped
+            return None
         return ([f for n, f in enumerate(asked["found"], 1) if n in approved],
                 [f for n, f in enumerate(asked["found"], 1) if n not in approved])
 
@@ -70,7 +73,8 @@ class Reviewer:
 
     def add(self, token, word) -> dict:
         """Look for a word the user adds, here and in the PDFs still to come: its places
-        not listed yet."""
+        not listed yet, how many there are in all, and the ids of the items already listed
+        that the rest are part of."""
         asked = self.asked(token)
         word = _query(word)
         if word not in self.words and len(self.words) >= MAX_WORDS:
@@ -80,25 +84,36 @@ class Reviewer:
             if asked["answered"].is_set():
                 raise PdfUserError(GONE)
             found = asked["found"]
-            new = [f for f in places if not _within(f, found)]
+            new = [f for f in places if not f.get("going") and not _within(f, found)]
+            listed = [n for n, f in enumerate(found, 1)
+                      if any(p not in new and not p.get("going") and _touches(p, f)
+                             for p in places)]
             if len(found) + len(new) > MAX_SHOWN:
                 raise PdfUserError(f"“{word}” is in too many places to show")
             first = len(found) + 1
             found += new
             if word not in self.words:
                 self.words.append(word)
-        return {"findings": _shown(new, first), "places": len(places)}
+        return {"findings": _shown(new, first), "places": len(places), "listed": listed}
 
     def answer(self, token, approved) -> None:
+        """Remove the items with these ids and keep the rest; None saves no copy."""
         asked = self.asked(token)
         with self._lock:
             if asked["answered"].is_set():
                 raise PdfUserError(GONE)
-            if not isinstance(approved, list) or not all(
-                    type(n) is int and 1 <= n <= len(asked["found"]) for n in approved):
-                raise PdfUserError("Choose the items to remove")
-            asked["approved"] = set(approved)
+            if approved is not None:
+                if not isinstance(approved, list) or not all(
+                        type(n) is int and 1 <= n <= len(asked["found"]) for n in approved):
+                    raise PdfUserError("Choose the items to remove")
+                asked["approved"] = set(approved)
             asked["answered"].set()
+
+
+def _touches(a: dict, b: dict) -> bool:
+    return a["page"] == b["page"] and any(
+        p[0] < q[2] and q[0] < p[2] and p[1] < q[3] and q[1] < p[3]
+        for p in a["rects"] for q in b["rects"])
 
 
 def _shown(found: list[dict], first: int) -> list[dict]:

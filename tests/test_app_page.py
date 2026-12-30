@@ -2420,8 +2420,13 @@ def test_a_workflow_shows_each_item_before_its_redacted(app, tmp_path):
     app.wait_for_selector("[data-review] .help:has-text('Found in 1 more place')")
     app.fill("[data-review] input[type=text]", "Jordan Rivera")
     app.click("[data-review-add]")
-    app.wait_for_selector("[data-review] .help:has-text('already in the list')")
+    app.wait_for_selector("[data-review] .help:has-text(\"part of what's in the list\")")
     assert app.locator("[data-review] .found").count() == 3
+    assert app.inner_text("[data-review-go]") == "Remove 2 items and go on"
+    app.uncheck("[data-review] li:has-text('Jordan') input")
+    app.fill("[data-review] input[type=text]", "Rivera")
+    app.click("[data-review-go]")                                  # looked for first
+    app.wait_for_selector("[data-review] li:has-text('Jordan') input:checked")
     assert app.inner_text("[data-review-go]") == "Remove 2 items and go on"
     app.click("[data-review-go]")
     app.wait_for_selector("[data-review] h2:has-text('b.pdf')")     # the name is found here
@@ -2430,7 +2435,7 @@ def test_a_workflow_shows_each_item_before_its_redacted(app, tmp_path):
     app.wait_for_selector(".status .callout")
     text = app.inner_text(".status")
     assert text.startswith("1 of 2 PDFs done, 1 with no matches")
-    assert "You kept everything that was found, so no copy was saved." in text
+    assert "You skipped this PDF, so no copy was saved." in text
     left = server.extract_text(str(folder / "processed" / "a.pdf"))["text"]
     assert "help@example.com" in left and "jo@" not in left and "Jordan" not in left
     assert not (folder / "processed" / "b.pdf").exists()
@@ -2446,6 +2451,27 @@ def test_a_pdf_with_nothing_found_is_shown_so_a_name_can_be_added(app, tmp_path)
     app.click("[data-review-add]")
     app.click("[data-review-go]:has-text('Remove 1 item and go on')")
     app.wait_for_selector(".status .callout:has-text('1 of 1 PDF done')")
+
+
+def test_more_that_comes_to_light_can_be_kept_or_the_pdf_skipped(app, tmp_path):
+    folder = tmp_path / "in"
+    scan(folder / "a.pdf", "Jordan jo@example.com Rivera")
+    for button, said in (("go", "1 of 1 PDF done"), ("skip", "1 with no matches")):
+        show(app, "batch_process")
+        app.api.picks.append(str(folder))
+        field(app, "folder").locator("button").click()
+        add_step(app, "redact_pdf")
+        app.check(".step [data-field=kinds] input[value=email]")
+        app.fill(".step [data-field=texts] textarea", "Jordan Rivera")
+        app.check(".step [data-field=review] input")
+        app.check(".actions .check input")                         # replace the first result
+        app.click("button.primary")
+        app.click("[data-review-go]:has-text('Remove 1 item')")
+        app.wait_for_selector("[data-review]:has-text('brought more to light')")
+        app.click("[data-review] button:has-text('Untick all')")
+        assert app.inner_text("[data-review-go]") == "Keep these and go on"
+        app.click(f"[data-review-{button}]")
+        app.wait_for_selector(f".status .callout:has-text('{said}')")
 
 
 def test_stop_or_leaving_the_screen_ends_a_review(app, tmp_path):

@@ -2095,15 +2095,20 @@
     const addBtn = h("button", { type: "button", class: "btn", "data-review-add": "", text: "Find it too", onclick: add });
     const said = h("div", { class: "help", role: "status" });
     const keep = h("button", { type: "button", class: "btn", "data-review-skip": "", text: "Skip this PDF",
-                               title: "Remove nothing and save no copy of it", onclick: () => go([]) });
-    const goBtn = h("button", { type: "button", class: "btn primary", "data-review-go": "", onclick: () =>
-      go([...search.ticked].sort((a, b) => a - b)) });
+                               title: "Remove nothing and save no copy of it", onclick: () => go(null) });
+    const goBtn = h("button", { type: "button", class: "btn primary", "data-review-go": "", onclick: async () => {
+      // A word typed but not looked for yet is looked for first, and shown.
+      if (word.value.trim() && word.value !== lookedFor) { await add(); return; }
+      go([...search.ticked].sort((a, b) => a - b));
+    } });
+    let lookedFor = "";
 
     function counted() {
       const n = search.findings.length, k = search.ticked.size, w = r.pages_without_text;
       items.tools.hidden = !n;
-      goBtn.textContent = k ? `Remove ${plural(k, "item")} and go on` : "Save no copy and go on";
-      keep.hidden = !k;
+      goBtn.textContent = k ? `Remove ${plural(k, "item")} and go on`
+        : r.more ? "Keep these and go on" : "Save no copy and go on";
+      keep.hidden = !k && !r.more;
       status.textContent = (r.more ? "Taking those out brought more to light. " : "") +
         (n ? `${plural(n, "item")} found; ${k} to be removed.` : "Nothing was found.") +
         (w.length ? ` ${w.length === 1 ? `Page ${w[0]} has` : `Pages ${w.slice(0, 10).join(", ")}${w.length > 10 ? " and more" : ""} have`} ` +
@@ -2117,13 +2122,16 @@
       busy(true);
       said.className = "help";
       said.textContent = "Looking…";
+      lookedFor = word.value;
       const got = await api.workflow_review_add(token, word.value).catch(() => ({ error: "Paperboy couldn't look for it" }));
       busy(false);
       if (got.error) { said.className = "help bad"; said.textContent = got.error; word.focus(); return; }
       const found = got.result.findings;
       said.textContent = found.length ? `Found in ${plural(found.length, "more place")}. The PDFs after this one are searched for it too.`
-        : got.result.places ? "It's already in the list." : "It isn't in the text of the pages searched here. The PDFs after this one are searched for it too.";
+        : got.result.listed.length ? "It's part of what's in the list, which is ticked."
+        : got.result.places ? "It's being removed already." : "It isn't in the text of the pages searched here. The PDFs after this one are searched for it too.";
       for (const f of found) { search.findings.push(f); search.ticked.add(f.id); }
+      got.result.listed.forEach((n) => search.ticked.add(n));      // asked for, so it goes
       items.set(search);
       counted();
       if (found.length) { word.value = ""; items.pages.go(found[0].page); }
@@ -2140,7 +2148,7 @@
     const panel = h("section", { class: "card findings", "data-review": "", tabindex: "-1", "aria-label": `Check what goes from ${name}` },
       h("h2", { text: `Check what goes from ${name.replace(/^\d+ of \d+: /, "")}` }),
       h("p", { class: "muted", text: "Untick what should stay. What you remove also goes from the PDF's title, " +
-        "bookmarks, comments and form values, with anything else of these kinds there. Leaving this screen stops the workflow." }),
+        "bookmarks, comments and form values, with anything else of these kinds there; a comment or form field goes whole if part of it does. Leaving this screen stops the workflow." }),
       h("div", { class: "find-bar" }, status), items.tools, items.list,
       h("div", { class: "field" }, h("label", { class: "label", for: wordId, text: "Remove something else too" }),
         h("div", { class: "row" }, word, addBtn), said),
@@ -2233,8 +2241,9 @@
 
   // A PDF a redaction found nothing in, and which step that was.
   function noMatches(f) {
-    if ((f.error || "").includes("You kept everything that was found")) {
-      return "You kept everything that was found, so no copy was saved." +
+    const chose = /You (kept everything that was found|skipped this PDF)/.exec(f.error || "");
+    if (chose) {
+      return `${chose[0]}, so no copy was saved.` +
              (f.earlier_output ? " The copy from an earlier run is still there, as it was." : "");
     }
     const step = /^Step (\d+)/.exec(f.error || "");

@@ -27,6 +27,7 @@ import sys
 import time
 import unicodedata
 from pathlib import Path
+from typing import NamedTuple
 
 import pikepdf
 import pypdfium2.raw as pdfium_raw
@@ -550,7 +551,7 @@ def _annotation_dictionaries(pdf: pikepdf.Pdf) -> list:
 
 
 def _matches_in_annotations(pdf: pikepdf.Pdf, literal: list, patterns: list[str],
-                            match_case: bool, deadline: float) -> bool:
+                            match_case: bool, deadline: float, kept: list = ()) -> bool:
     """Whether scrubbing would change any annotation or form field: a text of theirs
     matches, or holds a stream that can't be read (and would be removed)."""
     texts = []
@@ -561,19 +562,36 @@ def _matches_in_annotations(pdf: pikepdf.Pdf, literal: list, patterns: list[str]
             if text is None:
                 return True
             texts += [text, html.unescape(text)]
-    if any(r.search(t) for r in literal for t in texts):
+    if any(_spans(literal, t, kept) for t in texts):
         return True
-    return bool(patterns and texts and _run_patterns(patterns, texts, not match_case,
-                                                     deadline))
+    return bool(patterns and texts and any(
+        _changing([(start, end)], texts[t], kept) for t, _, start, end in _run_patterns(
+            patterns, texts, not match_case, deadline)))
+
+
+def _spans(literal: list, text: str, kept: list) -> list[tuple[int, int]]:
+    return _changing([m.span() for r in literal for m in r.finditer(text)], text, kept)
+
+
+def _changing(spans: list[tuple[int, int]], text: str, kept: list) -> list[tuple[int, int]]:
+    """The *spans* of a text to replace: those that aren't part of something to keep."""
+    if not spans or not kept:
+        return spans
+    staying = [m.span() for r in kept for m in r.finditer(text)]
+    return [(a, b) for a, b in spans if not any(c <= a and b <= d for c, d in staying)]
 
 
 def _scrub(pdf: pikepdf.Pdf, texts: list[str], patterns: list[str], match_case: bool,
-           whole_word: bool, deadline: float, keep=frozenset()) -> tuple[list[str], int]:
-    """Replace the text found in strings and XMP metadata anywhere in the document, less
-    the patterns' matches in *keep* (case-folded, with single spaces).
+           whole_word: bool, deadline: float, words: list[str] = (),
+           keep: list[str] = ()) -> tuple[list[str], int]:
+    """Replace the text found in strings and XMP metadata anywhere in the document. *words*
+    are more texts, found in any capitals and inside longer words; what's part of a text in
+    *keep* stays.
     Returns where it was found, and how many attachments (which can't be searched)
     the document has."""
     literal = [_literal(t, match_case, whole_word) for t in texts]
+    literal += [_literal(w, False, False) for w in words]
+    kept = [_literal(k, False, False) for k in keep]
     info = pdf.trailer.get("/Info")
     entries, xmp, streams, attachments = [], [], [], 0
     for d in _dictionaries(pdf):
@@ -595,18 +613,17 @@ def _scrub(pdf: pikepdf.Pdf, texts: list[str], patterns: list[str], match_case: 
                         else text + "\n" + html.unescape(text)))
     spans: dict[int, list[tuple[int, int]]] = {}
     for i, (*_, text) in enumerate(entries):
-        for regex in literal:
-            for m in regex.finditer(text):
-                spans.setdefault(i, []).append(m.span())
+        if (found := _spans(literal, text, kept)):
+            spans[i] = found
     xmp_hits = {i for i, (_, text) in enumerate(xmp)
-                if text is None or any(r.search(text) for r in literal)}
+                if text is None or _spans(literal, text, kept)}
     stream_spans: dict[int, list[tuple[int, int]]] = {
-        i: [m.span() for r in literal for m in r.finditer(text)]
+        i: _spans(literal, text, kept)
         for i, (*_, text, _) in enumerate(streams) if text is not None}
     # What matches only once unescaped (bob&#64;example.com): the stream is removed.
     plain = [html.unescape(text or "") for *_, text, _ in streams]
     hidden = {i for i, text in enumerate(plain)
-              if sum(1 for r in literal for _ in r.finditer(text)) > len(stream_spans.get(i, ()))}
+              if len(_spans(literal, text, kept)) > len(stream_spans.get(i, ()))}
     if patterns:
         strings = [e[-1] for e in entries] + [t or "" for _, t in xmp] + \
             [t or "" for *_, t, _ in streams] + plain
@@ -615,7 +632,7 @@ def _scrub(pdf: pikepdf.Pdf, texts: list[str], patterns: list[str], match_case: 
                                "patterns against")
         raw, unescaped = [0] * len(streams), [0] * len(streams)
         for t, p, start, end in _run_patterns(patterns, strings, not match_case, deadline):
-            if keep and " ".join(strings[t][start:end].split()).casefold() in keep:
+            if not _changing([(start, end)], strings[t], kept):
                 continue
             if t < len(entries) and patterns[p] in SEARCHES \
                     and (date := _PDF_DATE.match(entries[t][-1])) and end <= date.end():
@@ -637,7 +654,8 @@ def _scrub(pdf: pikepdf.Pdf, texts: list[str], patterns: list[str], match_case: 
     forbidden = pdf.is_encrypted and not pdf.owner_password_matched and \
         not pdf.allow.modify_annotation  # (the walk below only matters then)
     if touched & {"comments", "form fields", "XFA form data"} or forbidden and \
-            _matches_in_annotations(pdf, literal, patterns, match_case, deadline):
+            _matches_in_annotations(pdf, literal, patterns, match_case, deadline,
+                                                 kept):
         require_annotation_permission(pdf, "replacing the text in its comments and form "
                                            "fields")
     places = set()
@@ -1209,6 +1227,14 @@ def _flattened(data: bytes, deadline: float) -> bytes:
 # --- the tool ---------------------------------------------------------------------------
 
 
+class Elsewhere(NamedTuple):
+    """What to replace off the pages, for areas already found on them (see _scrub)."""
+    texts: list[str]
+    patterns: list[str]
+    words: list[str]
+    keep: list[str]
+
+
 class _Uncovered(Exception):
     """The check of the redacted pages found matches in places that weren't redacted."""
 
@@ -1256,7 +1282,7 @@ def _redact(
     data: bytes | None = None,
     located: dict[int, list[tuple]] | None = None,
     kinds: list[str] | None = None,
-    elsewhere: tuple[list[str], list[str], set[str]] | None = None,
+    elsewhere: Elsewhere | None = None,
     more: list | tuple = (),
     deadline: float = 0,
 ) -> RedactResult:
@@ -1265,8 +1291,7 @@ def _redact(
     of text already found, by page index, used as found (like matches, not clipped to
     the media box: text outside it is invisible but can still be read). *kinds*: kinds
     of personal data to find and redact, all of them, as sensitive.py finds them.
-    *elsewhere*: with *located*, what to replace off the pages (see _scrub: its texts,
-    patterns and what to keep). *more*:
+    *elsewhere*: with *located*, what to replace off the pages. *more*:
     matches an earlier try uncovered."""
     texts, patterns = _check_inputs(texts, patterns, fill, rasterize, dpi)
     patterns += [p for p in _kind_patterns(kinds) if p not in patterns]
@@ -1368,8 +1393,9 @@ def _redact(
             gone |= dropped
             places, attachments = (_scrub(pdf, texts, patterns, match_case, whole_word,
                                           deadline) if texts or patterns
-                                   else _scrub(pdf, *elsewhere[:2], match_case, whole_word,
-                                               deadline, elsewhere[2]) if elsewhere
+                                   else _scrub(pdf, elsewhere.texts, elsewhere.patterns, match_case,
+                                               whole_word, deadline, elsewhere.words,
+                                               elsewhere.keep) if elsewhere
                                    else ([], 0))
             if report:  # read every rewritten page again, as a reader would
                 after = _plain(pdf)

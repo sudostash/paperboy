@@ -108,6 +108,85 @@ def test_a_kept_word_stays_elsewhere_and_an_added_one_goes(redact, tmp_path):
         assert str(made.docinfo["/Title"]) == "Alpha [redacted] [redacted]"
 
 
+def commented(path: Path, text: str, *lines) -> Path:
+    """A PDF with a comment, off the words on its page."""
+    pdf(path, lines)
+    with pikepdf.open(path, allow_overwriting_input=True) as made:
+        made.pages[0].Annots = made.make_indirect(pikepdf.Array([pikepdf.Dictionary(
+            Type=pikepdf.Name.Annot, Subtype=pikepdf.Name.Text, Rect=[10, 10, 30, 30],
+            Contents=text)]))
+        made.save(path)
+    return path
+
+
+@pytest.mark.parametrize("option", [{"match_case": True}, {"whole_word": True}])
+def test_an_added_word_goes_from_everywhere_whatever_the_steps_options(redact, tmp_path, option):
+    src = pdf(tmp_path / "a.pdf", ["MacRivera"], title="JORDAN RIVERAS")
+    _, out = redact(src, Chooses(add=["Rivera"]), texts=["x"], **option)
+    assert "Rivera" not in words(out)
+    with pikepdf.open(out) as made:
+        assert str(made.docinfo["/Title"]) == "JORDAN [redacted]S"
+
+
+@pytest.mark.parametrize("args, gone, stays", [
+    ({"kinds": ["email"]}, "ann@example.com", "joann@example.com"),
+    ({"patterns": [r"REF-\d+"]}, "REF-1", "REF-12"),
+])
+def test_what_is_kept_isnt_cut_by_an_approved_part_of_it(redact, tmp_path, args, gone, stays):
+    src = commented(tmp_path / "a.pdf", f"see {stays}", gone, stays)
+    with pikepdf.open(src, allow_overwriting_input=True) as made:
+        made.docinfo["/Title"] = f"{gone} {stays}"
+        made.save(src)
+    _, out = redact(src, Chooses(stays), **args)
+    with pikepdf.open(out) as made:
+        assert str(made.docinfo["/Title"]) == f"[redacted] {stays}"
+        assert str(made.pages[0].Annots[0].Contents) == f"see {stays}"
+    assert stays in words(out)
+
+
+def test_an_added_word_leaves_a_kept_address_whole_but_goes_alone(redact, tmp_path):
+    src = pdf(tmp_path / "a.pdf", ["jordan@example.com", "Jordan"],
+              title="jordan@example.com, Jordan")
+    _, out = redact(src, Chooses("jordan@example.com"), kinds=["email"], texts=["Jordan"])
+    with pikepdf.open(out) as made:
+        assert str(made.docinfo["/Title"]) == "jordan@example.com, [redacted]"
+
+
+def test_a_kept_item_in_a_comment_doesnt_need_the_owner(redact, settings, tmp_path):
+    src = tmp_path / "locked.pdf"
+    with pikepdf.open(commented(tmp_path / "a.pdf", BOB, JANE, BOB)) as made:
+        made.save(src, encryption=pikepdf.Encryption(
+            owner="owner", user="", allow=pikepdf.Permissions(modify_annotation=False)))
+    _, out = redact(src, Chooses(BOB), kinds=["email"])
+    assert BOB in words(out) and JANE not in words(out)
+    with pytest.raises(PdfUserError, match="comments"):
+        redact(src, Chooses(), kinds=["email"])
+
+
+def test_a_pdf_that_cant_be_redacted_is_refused_before_anyone_is_asked(redact, tmp_path,
+                                                                       monkeypatch):
+    src, who = tmp_path / "locked.pdf", Chooses()
+    with pikepdf.open(pdf(tmp_path / "a.pdf", [JANE])) as made:
+        made.save(src, encryption=pikepdf.Encryption(
+            owner="owner", user="", allow=pikepdf.Permissions(modify_other=False)))
+    with pytest.raises(PdfUserError, match="does not allow"):
+        redact(src, who, kinds=["email"])
+    monkeypatch.setattr(R, "signature_state", lambda made: (True, False))
+    with pytest.raises(PdfUserError, match="digitally signed"):
+        redact(tmp_path / "a.pdf", who, kinds=["email"])
+    assert who.asked == []
+
+
+def test_more_than_the_review_page_holds_can_be_checked(redact, tmp_path, monkeypatch):
+    src = pdf(tmp_path / "a.pdf", *[[f"p{p}n{n}@example.com" for n in range(20)]
+                                     for p in range(16)])
+    result, _ = redact(src, Chooses(), kinds=["email"])
+    assert result["match_count"] == 320
+    monkeypatch.setattr(R, "MAX_ITEMS", 5)
+    with pytest.raises(PdfUserError, match="Over 5 items"):
+        redact(src, Chooses(), kinds=["email"])
+
+
 def test_a_pattern_is_put_to_the_user_too_with_its_case(redact, tmp_path):
     src = pdf(tmp_path / "a.pdf", ["REF-12 ref-34"])
     who = Chooses()
@@ -159,6 +238,21 @@ def test_what_comes_to_light_is_asked_about(redact, tmp_path, monkeypatch):
     assert who.asked == [([JANE], [], False), ([BOB, NAME], [], True)]
     assert result["match_count"] == 2
     assert BOB in words(out) and NAME not in words(out) and JANE not in words(out)
+
+
+def test_skipping_saves_no_copy_even_when_more_comes_to_light(redact, tmp_path):
+    src = pdf(tmp_path / "a.pdf", ["Jordan jane@example.com Rivera"])
+
+    class Skips(Chooses):
+        def ask(self, path, password, found, without, look, more):
+            super().ask(path, password, found, without, look, more)
+            self.going = [f["going"] for f in look(JANE)]
+            return None if more else (found, [])
+    who = Skips()
+    with pytest.raises(NoMatches, match=R.SKIPPED):
+        redact(src, who, kinds=["email"], texts=[NAME])
+    assert [a[2] for a in who.asked] == [False, True] and who.going == [True]
+    assert not (tmp_path / "out.pdf").exists()
 
 
 def test_something_new_every_time_is_refused(redact, tmp_path, monkeypatch):
@@ -280,10 +374,10 @@ def test_a_workflow_asks_about_each_pdf(api, workflow, tmp_path):
     view = api.workflow_review_page(first, 1)
     assert view["image"].startswith("data:image/png") and view["pages"] == 1
     added = api.workflow_review_add(first, f"  {NAME} ")["result"]
-    assert added["places"] == 1 and [(f["id"], f["label"]) for f in added["findings"]] == [
-        (3, "Your words")]
+    assert added["places"] == 1 and added["listed"] == []
+    assert [(f["id"], f["label"]) for f in added["findings"]] == [(3, "Your words")]
     again = api.workflow_review_add(first, NAME)["result"]
-    assert again == {"findings": [], "places": 1}                       # listed already
+    assert again == {"findings": [], "places": 1, "listed": [3]}
     assert api.workflow_review_done(first, [1, 3]) == {"result": None}
     second = run.asks(first)                                            # the name is looked for
     shown = api.workflow_review(second)["result"]
@@ -326,6 +420,19 @@ def test_keeping_everything_in_one_pdf_goes_on_to_the_next(api, workflow, tmp_pa
     assert R.KEPT_ALL in files[0]["error"] and files[0]["output"] is None
 
 
+def test_a_pdf_can_be_skipped(api, workflow, tmp_path):
+    run = workflow([pdf(tmp_path / "a.pdf", [JANE])])
+    api.workflow_review_done(run.asks(), None)
+    [f] = run.done()["result"]["files"]
+    assert f["status"] == "no_matches" and R.SKIPPED in f["error"] and f["output"] is None
+
+
+def test_a_word_inside_a_listed_item_names_that_item(api, workflow, tmp_path):
+    run = workflow([pdf(tmp_path / "a.pdf", [BOB, JANE])])
+    reply = api.workflow_review_add(run.asks(), "jane")["result"]
+    assert reply == {"findings": [], "places": 1, "listed": [2]}
+
+
 def test_stop_while_it_asks_saves_nothing(api, workflow, tmp_path):
     run = workflow([pdf(tmp_path / "a.pdf", [JANE]), pdf(tmp_path / "b.pdf", [BOB])])
     token = run.asks()
@@ -349,7 +456,7 @@ def test_closing_the_window_ends_a_run_that_asks(api, workflow, tmp_path):
 def test_a_wrong_answer_leaves_it_asking(api, workflow, tmp_path):
     run = workflow([pdf(tmp_path / "a.pdf", [JANE])])
     token = run.asks()
-    for wrong in ([2], [0], [True], ["1"], "1", None):
+    for wrong in ([2], [0], [True], ["1"], "1"):
         assert api.workflow_review_done(token, wrong) == {"error": "Choose the items to remove"}
     assert api.workflow_review_done("other", [1]) == {"error": "This review is over"}
     assert api.workflow_review_page("other", 1) == {"error": "This review is over"}

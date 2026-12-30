@@ -79,15 +79,16 @@ def detect(path: Path, settings: Settings, kinds: list[str] | None = None,
     those without text, and a digest of the file's bytes, which a review is bound to."""
     kinds, texts = _check(kinds, texts)
     return search(path.read_bytes(), settings, kinds, texts, [], pages, password,
-                  snippets=snippets)
+                  snippets=snippets, most=MAX_FINDINGS)
 
 
 def search(data: bytes, settings: Settings, kinds: list[str], texts: list[str],
            patterns: list[str], pages: str | None = None, password: str | None = None,
            match_case: bool = False, whole_word: bool = False,
-           snippets: bool = False) -> dict:
+           snippets: bool = False, most: int = MAX_FINDINGS) -> dict:
     """detect, for a file's bytes and for what redact_pdf looks for (all of it checked
-    already): the patterns' matches are of the kind "custom", as the texts' are."""
+    already): the patterns' matches are of the kind "custom", as the texts' are. *most*: the
+    findings it may hold."""
     deadline = time.monotonic() + REDACT_TIME_LIMIT_S
     with open_pdf(data, settings, password) as pdf:
         require_copy_permission(pdf, "finding personal data")
@@ -112,8 +113,8 @@ def search(data: bytes, settings: Settings, kinds: list[str], texts: list[str],
             if rects:
                 found.append({"kind": kind, "page": index + 1, "text": text,
                               "rects": [list(r) for r in rects]})
-        if len(found) > 4 * MAX_FINDINGS:  # before comparing them all with each other
-            raise PdfUserError(f"Over {MAX_FINDINGS} items found; choose fewer pages or "
+        if len(found) > 4 * most:  # before comparing them all with each other
+            raise PdfUserError(f"Over {most} items found; choose fewer pages or "
                                "kinds at a time")
         found.sort(key=lambda f: _PRIORITY.index(f["kind"]))
         # A finding wholly inside another is the same text (a card-like run in an IBAN, a
@@ -124,8 +125,8 @@ def search(data: bytes, settings: Settings, kinds: list[str], texts: list[str],
                            for m, k in enumerate(found))]
         kept.sort(key=lambda f: (f["page"], -max(r[3] for r in f["rects"]),
                                  min(r[0] for r in f["rects"])))
-        if len(kept) > MAX_FINDINGS:
-            raise PdfUserError(f"Over {MAX_FINDINGS} items found; choose fewer pages or "
+        if len(kept) > most:
+            raise PdfUserError(f"Over {most} items found; choose fewer pages or "
                                "kinds at a time")
         for n, f in enumerate(kept, 1):
             f["id"] = n

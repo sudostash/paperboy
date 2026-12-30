@@ -16,11 +16,13 @@ from typing import Protocol
 from ..config import Settings
 from ..errors import NoMatches, PdfUserError
 from ..results import RedactResult
+from .base import open_pdf, require_modify_permission, signature_state
 from .personal import KINDS, mask
 from .redact import (
     MAX_LISTED,
     MAX_ROUNDS,
     MAX_TEXTS,
+    Elsewhere,
     _check_inputs,
     _covered,
     _kind_patterns,
@@ -29,6 +31,8 @@ from .redact import (
 from .sensitive import search
 
 KEPT_ALL = "You kept everything that was found"
+SKIPPED = "You skipped this PDF"
+MAX_ITEMS = 1000           # found in one PDF, for the user to go through
 
 
 class Reviewer(Protocol):
@@ -36,13 +40,19 @@ class Reviewer(Protocol):
     words: list[str]
 
     def ask(self, path: Path, password: str | None, found: list[dict],
-            pages_without_text: list[int], look, more: bool) -> tuple[list, list]:
-        """The findings approved, and those to keep. *look(word)* finds a word the user
-        adds, as more findings. *more*: these came to light as others were removed."""
+            pages_without_text: list[int], look, more: bool
+            ) -> tuple[list, list] | None:
+        """The findings approved, and those to keep; or None to save no copy of this PDF.
+        *look(word)* finds a word the user adds, as more findings (with "going" set on those
+        approved already). *more*: these came to light as others were removed."""
+
+
+def _plain_text(text: str) -> str:
+    return re.sub(r"\s+", " ", unicodedata.normalize("NFKC", text)).strip()
 
 
 def _same(text: str) -> str:
-    return re.sub(r"\s+", " ", unicodedata.normalize("NFKC", text)).strip().casefold()
+    return _plain_text(text).casefold()
 
 
 def _within(finding: dict, others: list[dict]) -> bool:
@@ -65,11 +75,16 @@ def redact_reviewed(path: Path, out: Path, settings: Settings, reviewer: Reviewe
     _kind_patterns(kinds)                                  # known ones only
     kinds = list(dict.fromkeys(kinds or []))
     data = path.read_bytes()
+    with open_pdf(data, settings, password) as pdf:        # before anyone goes through it
+        require_modify_permission(pdf)
+        if signature_state(pdf)[0]:
+            raise PdfUserError("This PDF is digitally signed; redacting it would invalidate "
+                               "the signature")
 
     def find(of: bytes, wanted: list[str], only: bool = False) -> dict:
         return search(of, settings, [] if only else kinds, wanted, [] if only else patterns,
                       pages, password, match_case=False if only else match_case,
-                      whole_word=False if only else whole_word)
+                      whole_word=False if only else whole_word, most=MAX_ITEMS)
 
     def everything(of: bytes) -> list[dict]:
         return with_words(find(of, texts)["findings"], of)
@@ -84,10 +99,15 @@ def redact_reviewed(path: Path, out: Path, settings: Settings, reviewer: Reviewe
     without = first["pages_without_text"]
 
     def look(word: str) -> list[dict]:
-        return find(data, [word], only=True)["findings"]
+        return [{**f, "going": _within(f, approved)}
+                for f in find(data, [word], only=True)["findings"]]
 
-    approved, kept = reviewer.ask(
+    approved: list[dict] = []
+    answer = reviewer.ask(
         path, password, with_words(first["findings"], data), without, look, False)
+    if answer is None:
+        raise NoMatches(f"{SKIPPED}. Nothing was written", without)
+    approved, kept = answer
     if not approved and not areas:
         if kept:
             raise NoMatches(f"{KEPT_ALL}. Nothing was written", without)
@@ -103,14 +123,15 @@ def redact_reviewed(path: Path, out: Path, settings: Settings, reviewer: Reviewe
         for f in approved:
             located.setdefault(f["page"] - 1, []).extend(f["rects"])
         going = {_same(f["text"]) for f in approved}
-        staying = {_same(f["text"]) for f in kept} - going
-        elsewhere = [t for t in texts + reviewer.words if _same(t) not in staying]
-        elsewhere += [" ".join(f["text"].split()) for f in approved]
+        staying = {_same(f["text"]): _plain_text(f["text"]) for f in kept
+                   if _same(f["text"]) not in going}
+        words = [*reviewer.words, *(_plain_text(f["text"]) for f in approved)]
         result = redact_pdf(path, out, settings, None, None, areas, None, match_case,
                             whole_word, fill, rasterize, dpi, password, data=data,
-                            located=located, elsewhere=(
-                                [t for t in dict.fromkeys(elsewhere) if t],
-                                patterns + _kind_patterns(kinds or None), staying))
+                            located=located, elsewhere=Elsewhere(
+                                texts, patterns + _kind_patterns(kinds or None),
+                                [w for w in dict.fromkeys(words) if w],
+                                [k for k in staying.values() if k]))
         left = [f for f in everything(out.read_bytes()) if not _within(f, kept)]
         if any(_within(f, approved) for f in left):
             out.unlink(missing_ok=True)
@@ -118,8 +139,10 @@ def redact_reviewed(path: Path, out: Path, settings: Settings, reviewer: Reviewe
         if not left:
             break
         out.unlink(missing_ok=True)
-        more, stay = reviewer.ask(path, password, left, without, look, True)
-        approved, kept = approved + more, kept + stay
+        answer = reviewer.ask(path, password, left, without, look, True)
+        if answer is None:
+            raise NoMatches(f"{SKIPPED}. Nothing was written", without)
+        approved, kept = approved + answer[0], kept + answer[1]
     else:
         raise PdfUserError("Each time personal data is redacted, more is found beside it; "
                            "nothing was written. Redact it with areas")

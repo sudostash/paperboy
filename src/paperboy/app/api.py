@@ -598,12 +598,14 @@ class Api:
     @_own_page
     def workflow_review_add(self, token: str, word: str) -> dict:
         """Look for a word too, in this PDF and those after it: {"result": {"findings": those
-        not listed yet, "places": how many there are}} or {"error": message}."""
+        not listed yet, "places": how many there are, "listed": the ids of the items the
+        rest are part of}} or {"error": message}."""
         return self._on_review("Looking for it", lambda r: r.add(token, word))
 
     @_own_page
-    def workflow_review_done(self, token: str, approved: list[int]) -> dict:
-        """Go on: remove the items with these ids, and keep the rest."""
+    def workflow_review_done(self, token: str, approved: list[int] | None) -> dict:
+        """Go on: remove the items with these ids, and keep the rest; None saves no copy of
+        this PDF."""
         return self._on_review("Going on", lambda r: r.answer(token, approved))
 
     @_own_page
