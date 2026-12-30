@@ -16,6 +16,7 @@ are dropped, so the original doesn't survive elsewhere in the file.
 """
 from __future__ import annotations
 
+import bisect
 import ctypes
 import html
 import io
@@ -26,7 +27,9 @@ import subprocess
 import sys
 import time
 import unicodedata
+from array import array
 from pathlib import Path
+from typing import NamedTuple
 
 import pikepdf
 import pypdfium2.raw as pdfium_raw
@@ -550,7 +553,7 @@ def _annotation_dictionaries(pdf: pikepdf.Pdf) -> list:
 
 
 def _matches_in_annotations(pdf: pikepdf.Pdf, literal: list, patterns: list[str],
-                            match_case: bool, deadline: float) -> bool:
+                            match_case: bool, deadline: float, keep: _Keep) -> bool:
     """Whether scrubbing would change any annotation or form field: a text of theirs
     matches, or holds a stream that can't be read (and would be removed)."""
     texts = []
@@ -560,19 +563,141 @@ def _matches_in_annotations(pdf: pikepdf.Pdf, literal: list, patterns: list[str]
             text, _ = _read_text(stream)
             if text is None:
                 return True
-            texts += [text, html.unescape(text)]
-    if any(r.search(t) for r in literal for t in texts):
+            texts += [text, keep.unescaped(text).plain]
+    if any(keep.spans(literal, t) for t in texts):
         return True
-    return bool(patterns and texts and _run_patterns(patterns, texts, not match_case,
-                                                     deadline))
+    staying: dict[int, _Reach] = {}
+    for t, _, start, end in _run_patterns(patterns, texts, not match_case, deadline) \
+            if patterns and texts else []:
+        if t not in staying:
+            staying[t] = keep.staying(texts[t])
+        if not staying[t].holds(start, end):
+            return True
+    return False
+
+
+# As html.unescape finds them.
+_CHARREF = re.compile(r"&(#[0-9]+;?|#[xX][0-9a-fA-F]+;?|[^\t\n\f <&#;]{1,32};?)")
+
+
+class _Unescaped:
+    """A text with its character references decoded, and where its characters were (worked
+    out when first asked)."""
+
+    def __init__(self, text: str, deadline: float) -> None:
+        self.plain = html.unescape(text)
+        self._text, self._deadline = text, deadline
+        self._refs: tuple | None = None      # each one's start and end, decoded then raw
+
+    def raw(self, start: int, end: int) -> tuple[int, int]:
+        """Where the characters from *start* to *end* are in the text as it was."""
+        if self._refs is None:
+            self._refs = self._find()
+        return self._raw(start)[0], self._raw(end - 1)[1]
+
+    def _find(self) -> tuple:
+        refs = starts, ends, raw_starts, raw_ends = tuple(array("q") for _ in range(4))
+        at = size = 0
+        for n, m in enumerate(_CHARREF.finditer(self._text)):
+            if n % 4096 == 0:
+                _in_time(self._deadline)
+            if (new := html.unescape(m[0])) != m[0]:
+                size += m.start() - at
+                starts.append(size)
+                size += len(new)
+                ends.append(size)
+                raw_starts.append(m.start())
+                raw_ends.append(at := m.end())
+        return refs
+
+    def _raw(self, at: int) -> tuple[int, int]:
+        starts, ends, raw_starts, raw_ends = self._refs
+        i = bisect.bisect_right(starts, at) - 1
+        if i < 0:
+            return at, at + 1
+        if at < ends[i]:
+            return raw_starts[i], raw_ends[i]
+        return raw_ends[i] + at - ends[i], raw_ends[i] + at - ends[i] + 1
+
+
+class _Reach:
+    """Spans, to ask whether one of them holds another."""
+
+    def __init__(self, spans) -> None:
+        self._starts, self._ends = array("q"), array("q")  # and how far any begun reaches
+        for start, end in sorted(spans):
+            self._starts.append(start)
+            self._ends.append(max(end, self._ends[-1]) if self._ends else end)
+
+    def holds(self, start: int, end: int) -> bool:
+        i = bisect.bisect_right(self._starts, start) - 1
+        return i >= 0 and end <= self._ends[i]
+
+
+class _Keep:
+    """The texts that stay (*regexes*), and with them what is part of them. Where they are
+    in a text is worked out once, and stops at the *deadline*."""
+
+    def __init__(self, regexes: list, deadline: float) -> None:
+        self._regexes, self._deadline = regexes, deadline
+        self._found: dict[str, _Reach] = {}
+
+    def _all(self, regexes: list, text: str):
+        for regex in regexes:
+            _in_time(self._deadline)
+            for n, m in enumerate(regex.finditer(text), 1):
+                if n % 4096 == 0:
+                    _in_time(self._deadline)
+                yield m.span()
+
+    def unescaped(self, text: str) -> _Unescaped:
+        """A stream's text, decoded. What stays in it is what reads so once decoded."""
+        got = _Unescaped(text, self._deadline)
+        if self._regexes and got.plain != text and text not in self._found:
+            self._found[text] = _Reach(
+                got.raw(*span) for span in self._all(self._regexes, got.plain))
+        return got
+
+    def staying(self, text: str) -> _Reach:
+        """What stays in a text. (Ask once for many spans: a lookup may read all of it.)"""
+        if not self._regexes:
+            return _Reach(())
+        if text not in self._found:
+            self._found[text] = _Reach(self._all(self._regexes, text))
+        return self._found[text]
+
+    def spans(self, literal: list, text: str) -> list[tuple[int, int]]:
+        """Where the texts to replace are, less those that stay."""
+        found = list(self._all(literal, text))
+        if not found:
+            return found
+        staying = self.staying(text)
+        return [s for s in found if not staying.holds(*s)]
+
+
+def _in_time(deadline: float) -> None:
+    if time.monotonic() > deadline:
+        raise PdfUserError(f"Redaction took over {REDACT_TIME_LIMIT_S} s; "
+                           "redact fewer pages or words at a time")
+
+
+def _all_in(spans: list[tuple[int, int]], by: list[tuple[int, int]]) -> bool:
+    """Whether each of the *spans* lies in one of *by*, once those that meet are merged."""
+    within = _Reach(_merge(by))
+    return all(within.holds(*s) for s in spans)
 
 
 def _scrub(pdf: pikepdf.Pdf, texts: list[str], patterns: list[str], match_case: bool,
-           whole_word: bool, deadline: float) -> tuple[list[str], int]:
-    """Replace the text found in strings and XMP metadata anywhere in the document.
+           whole_word: bool, deadline: float, words: list[str] = (),
+           keep: list[str] = ()) -> tuple[list[str], int]:
+    """Replace the text found in strings and XMP metadata anywhere in the document. *words*
+    are more texts, found in any capitals and inside longer words; what's part of a text in
+    *keep* stays.
     Returns where it was found, and how many attachments (which can't be searched)
     the document has."""
     literal = [_literal(t, match_case, whole_word) for t in texts]
+    literal += [_literal(w, False, False) for w in words]
+    kept = _Keep([_literal(k, False, False) for k in keep], deadline)
     info = pdf.trailer.get("/Info")
     entries, xmp, streams, attachments = [], [], [], 0
     for d in _dictionaries(pdf):
@@ -594,26 +719,32 @@ def _scrub(pdf: pikepdf.Pdf, texts: list[str], patterns: list[str], match_case: 
                         else text + "\n" + html.unescape(text)))
     spans: dict[int, list[tuple[int, int]]] = {}
     for i, (*_, text) in enumerate(entries):
-        for regex in literal:
-            for m in regex.finditer(text):
-                spans.setdefault(i, []).append(m.span())
+        if (found := kept.spans(literal, text)):
+            spans[i] = found
     xmp_hits = {i for i, (_, text) in enumerate(xmp)
-                if text is None or any(r.search(text) for r in literal)}
-    stream_spans: dict[int, list[tuple[int, int]]] = {
-        i: [m.span() for r in literal for m in r.finditer(text)]
-        for i, (*_, text, _) in enumerate(streams) if text is not None}
+                if text is None or kept.spans(literal, text)}
     # What matches only once unescaped (bob&#64;example.com): the stream is removed.
-    plain = [html.unescape(text or "") for *_, text, _ in streams]
-    hidden = {i for i, text in enumerate(plain)
-              if sum(1 for r in literal for _ in r.finditer(text)) > len(stream_spans.get(i, ()))}
+    plain, unescaped = [], []
+    stream_spans: dict[int, list[tuple[int, int]]] = {}
+    for i, (*_, text, _) in enumerate(streams):
+        decoded = kept.unescaped(text or "")
+        plain.append(decoded.plain)
+        unescaped.append([decoded.raw(*s) for s in kept.spans(literal, decoded.plain)])
+        if text is not None:
+            stream_spans[i] = kept.spans(literal, text)
     if patterns:
         strings = [e[-1] for e in entries] + [t or "" for _, t in xmp] + \
             [t or "" for *_, t, _ in streams] + plain
         if sum(map(len, strings)) > MAX_PATTERN_TEXT:
             raise PdfUserError("This document has too much text outside its pages to match "
                                "patterns against")
-        raw, unescaped = [0] * len(streams), [0] * len(streams)
+        staying: dict[int, _Reach] = {}
+        matched: dict[int, list[tuple[int, int]]] = {}       # in the decoded streams
         for t, p, start, end in _run_patterns(patterns, strings, not match_case, deadline):
+            if t not in staying:
+                staying[t] = kept.staying(strings[t])
+            if staying[t].holds(start, end):
+                continue
             if t < len(entries) and patterns[p] in SEARCHES \
                     and (date := _PDF_DATE.match(entries[t][-1])) and end <= date.end():
                 continue  # its digits can pass for a card number's
@@ -623,10 +754,13 @@ def _scrub(pdf: pikepdf.Pdf, texts: list[str], patterns: list[str], match_case: 
                 xmp_hits.add(t - len(entries))
             elif (n := t - len(entries) - len(xmp)) < len(streams):
                 stream_spans.setdefault(n, []).append((start, end))
-                raw[n] += 1
-            else:
-                unescaped[n - len(streams)] += 1
-        hidden |= {i for i in range(len(streams)) if unescaped[i] > raw[i]}
+            elif end > start:
+                matched.setdefault(n - len(streams), []).append((start, end))
+        for i, found in matched.items():
+            decoded = _Unescaped(streams[i][3] or "", deadline)
+            unescaped[i] += [decoded.raw(*s) for s in found]
+    hidden = {i for i, found in enumerate(unescaped)
+              if not _all_in(found, stream_spans.get(i, []))}
     # Comments and form fields change only if their text matches: check before any does.
     touched = {entries[i][3] for i in spans} | {
         streams[i][2] for i in range(len(streams))
@@ -634,7 +768,7 @@ def _scrub(pdf: pikepdf.Pdf, texts: list[str], patterns: list[str], match_case: 
     forbidden = pdf.is_encrypted and not pdf.owner_password_matched and \
         not pdf.allow.modify_annotation  # (the walk below only matters then)
     if touched & {"comments", "form fields", "XFA form data"} or forbidden and \
-            _matches_in_annotations(pdf, literal, patterns, match_case, deadline):
+            _matches_in_annotations(pdf, literal, patterns, match_case, deadline, kept):
         require_annotation_permission(pdf, "replacing the text in its comments and form "
                                            "fields")
     places = set()
@@ -1206,6 +1340,14 @@ def _flattened(data: bytes, deadline: float) -> bytes:
 # --- the tool ---------------------------------------------------------------------------
 
 
+class Elsewhere(NamedTuple):
+    """What to replace off the pages, for areas already found on them (see _scrub)."""
+    texts: list[str]
+    patterns: list[str]
+    words: list[str]
+    keep: list[str]
+
+
 class _Uncovered(Exception):
     """The check of the redacted pages found matches in places that weren't redacted."""
 
@@ -1253,6 +1395,7 @@ def _redact(
     data: bytes | None = None,
     located: dict[int, list[tuple]] | None = None,
     kinds: list[str] | None = None,
+    elsewhere: Elsewhere | None = None,
     more: list | tuple = (),
     deadline: float = 0,
 ) -> RedactResult:
@@ -1260,7 +1403,8 @@ def _redact(
     file's bytes, when the caller has already read (and checked) them. *located*: areas
     of text already found, by page index, used as found (like matches, not clipped to
     the media box: text outside it is invisible but can still be read). *kinds*: kinds
-    of personal data to find and redact, all of them, as sensitive.py finds them. *more*:
+    of personal data to find and redact, all of them, as sensitive.py finds them.
+    *elsewhere*: with *located*, what to replace off the pages. *more*:
     matches an earlier try uncovered."""
     texts, patterns = _check_inputs(texts, patterns, fill, rasterize, dpi)
     patterns += [p for p in _kind_patterns(kinds) if p not in patterns]
@@ -1361,7 +1505,11 @@ def _redact(
                                                    "fields in the areas to redact")
             gone |= dropped
             places, attachments = (_scrub(pdf, texts, patterns, match_case, whole_word,
-                                          deadline) if texts or patterns else ([], 0))
+                                          deadline) if texts or patterns
+                                   else _scrub(pdf, elsewhere.texts, elsewhere.patterns, match_case,
+                                               whole_word, deadline, elsewhere.words,
+                                               elsewhere.keep) if elsewhere
+                                   else ([], 0))
             if report:  # read every rewritten page again, as a reader would
                 after = _plain(pdf)
                 check = _open(after)

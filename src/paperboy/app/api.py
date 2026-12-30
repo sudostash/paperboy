@@ -50,10 +50,12 @@ from pydantic_core import to_jsonable_python
 from .. import __version__
 from ..config import Settings
 from ..errors import PdfUserError
-from . import catalog, done, notify, saved, watch
+from . import catalog, done, notify, reviewer, saved, watch
 
 logger = logging.getLogger("paperboy.app")
 
+REVIEWS = ("It asks you what to redact in each PDF, so it can't run by itself: open it, untick "
+           "\"Let me check each item first\" in Redact and save the changes")
 THUMB_PX = 240                 # a preview's long side
 THUMB_MAX_PIXELS = 50_000_000  # a larger picture gets no preview (JPEGs decode smaller)
 MAX_LISTED_ERRORS = 3          # argument problems named in one message
@@ -151,6 +153,7 @@ class Api:
         self._reviews: dict[str, dict] = {}   # token → a search for personal data
         self._progress: dict | None = None    # how far the running workflow has got
         self._trial: tempfile.TemporaryDirectory | None = None   # what "Try it" last made
+        self._reviewer: reviewer.Reviewer | None = None     # who the running one asks
         self._stop = threading.Event()        # set to stop the running workflow
         self._saved = saved.Store(workflows or saved.default_dir())   # saved workflows
         self._watcher = watch.Watcher(self._waiting, self._run_watched, _whole,
@@ -253,9 +256,12 @@ class Api:
         picture to the page's own coordinates (see placement)."""
         if self._updating:
             return {"error": UPDATED}
+        return self._page_view(lambda: self._input(path), page, password)
+
+    def _page_view(self, path, page: int, password: str | None) -> dict:
         try:
             from ..engine.render import page_picture
-            info, png = page_picture(self._input(path), self._settings, page, PAGE_PX,
+            info, png = page_picture(path(), self._settings, page, PAGE_PX,
                                      password or None)
         except PdfUserError as exc:
             return {"error": str(exc)}
@@ -419,7 +425,9 @@ class Api:
         done, unless args["overwrite"]; those left out are listed in the result's files
         as "skipped", with why (see done.py). args["only"] lists the PDFs to run of those
         chosen (as an earlier result's files name them), each saved where it would have
-        been: to try again those that failed. args["tried"] (a list) runs the steps on
+        been: to try again those that failed. A Redact step with args["review"] set waits
+        for the user to choose what it removes from each PDF (see workflow_review).
+        args["tried"] (a list) runs the steps on
         one PDF only, the first not in that list, saving its result in a temporary folder
         (gone at the next try, or when the app closes). One runs at a time."""
         from ..paths import resolve
@@ -434,6 +442,10 @@ class Api:
         if tried is not None and (not isinstance(tried, list)
                                   or not all(isinstance(p, str) for p in tried)):
             return {"error": "Choose the PDFs to try it on"}
+        fingerprint = self._fingerprinted(args.get("steps"))
+        args["steps"], reviewed = _plain_steps(args.get("steps"))
+        if reviewed and watched is not None:
+            return {"error": REVIEWS}
         workflow = args.pop("workflow", None)
         if workflow is not None:
             try:
@@ -457,7 +469,7 @@ class Api:
             args.pop("folder", None)
             args.pop("recursive", None)
         if own is not None:
-            before = done.Run(self._saved, workflow, self._fingerprinted(args.get("steps")),
+            before = done.Run(self._saved, workflow, fingerprint,
                               bool(args.get("overwrite")))
         with self._lock:
             if self._progress is not None:
@@ -468,6 +480,7 @@ class Api:
             self._progress = {"done": 0, "total": 0, "message": "Starting"}
             self._stop.clear()
             self._watch_running = watched
+            self._reviewer = reviewer.Reviewer(reviewed, self._stop) if reviewed else None
 
         def note(done: int, total: int, message: str) -> None:
             with self._lock:
@@ -480,11 +493,13 @@ class Api:
         leaving = server._BATCH_LEAVE_OUT.set(_leave_out(only, before))
         stopping = server._STOP.set(self._stop)
         trying = server._BATCH_TRIAL.set(None)
+        reviewing = server._REVIEWER.set(self._reviewer)
         try:
             if tried is not None:
                 server._BATCH_TRIAL.set((self._new_trial(), set(tried)))
             reply = self._call("batch_process", args)
         finally:
+            server._REVIEWER.reset(reviewing)
             server._BATCH_TRIAL.reset(trying)
             server._STOP.reset(stopping)
             server._BATCH_LEAVE_OUT.reset(leaving)
@@ -493,7 +508,7 @@ class Api:
             server._PROGRESS.reset(reporting)
             with self._lock:
                 self._progress = None
-                self._watch_running = None
+                self._watch_running = self._reviewer = None
         if "error" in reply:                     # said as the app's screen says it
             reply["error"] = _in_app_words(reply["error"])
         elif tried is not None:      # nothing was saved in the workflow's own place
@@ -522,6 +537,7 @@ class Api:
         (Steps that aren't right are refused by the run itself.)"""
         server = _server()
         known, runners, out = self._steps(), server._step_runners(), []
+        steps, reviewed = _plain_steps(steps)
         for n, step in enumerate(steps if isinstance(steps, list) else [], 1):
             try:
                 tool, args = server._step_args(n, step, runners)
@@ -531,16 +547,66 @@ class Api:
             files = {f["name"] for f in known.get(tool, {"fields": []})["fields"]
                      if f["kind"] == "file"}
             out.append([tool, {k: [v, done.mark(Path(v))] if v and k in files else v
-                               for k, v in args.items() if k not in secret}])
+                               for k, v in args.items() if k not in secret}
+                        | ({"review": True} if n in reviewed else {})])
         return out
 
     @_own_page
     def workflow_progress(self) -> dict | None:
         """How far the running workflow has got: {"done", "total", "message",
-        "stopping"}, or None when none is running."""
+        "stopping", "review"}, or None when none is running. "review" names what the user is
+        asked to choose from now (see workflow_review), or is None."""
         with self._lock:
-            return {**self._progress, "stopping": self._stop.is_set()} \
+            return {**self._progress, "stopping": self._stop.is_set(),
+                    "review": self._reviewer.token() if self._reviewer else None} \
                 if self._progress else None
+
+    def _on_review(self, what: str, do) -> dict:
+        """Do something with the review that's waiting: {"result": ...} or {"error"}."""
+        with self._lock:
+            asking = self._reviewer
+        try:
+            if asking is None:
+                raise PdfUserError(reviewer.GONE)
+            return {"result": do(asking)}
+        except PdfUserError as exc:
+            return {"error": str(exc)}
+        except Exception:
+            logger.exception("%s failed in a review", what)
+            return {"error": f"{what} didn't work"}
+
+    @_own_page
+    def workflow_review(self, token: str) -> dict:
+        """What the running workflow's Redact step found in the PDF it's on, for the user to
+        choose what goes: {"result": {"findings": [{"id", "label", "page", "text",
+        "rects"}], "more" (these came to light as others were removed),
+        "pages_without_text", "words" (added so far)}} or {"error": message}."""
+        return self._on_review("Showing what was found", lambda r: r.shown(token))
+
+    @_own_page
+    def workflow_review_page(self, token: str, page: int) -> dict:
+        """A page of the PDF being reviewed, as page_view gives it."""
+        try:
+            with self._lock:
+                asked = self._reviewer.asked(token) if self._reviewer else None
+        except PdfUserError:
+            asked = None
+        if asked is None:
+            return {"error": reviewer.GONE}
+        return self._page_view(lambda: asked["path"], page, asked["password"])
+
+    @_own_page
+    def workflow_review_add(self, token: str, word: str) -> dict:
+        """Look for a word too, in this PDF and those after it: {"result": {"findings": those
+        not listed yet, "places": how many there are, "listed": the ids of the items the
+        rest are part of}} or {"error": message}."""
+        return self._on_review("Looking for it", lambda r: r.add(token, word))
+
+    @_own_page
+    def workflow_review_done(self, token: str, approved: list[int] | None) -> dict:
+        """Go on: remove the items with these ids, and keep the rest; None saves no copy of
+        this PDF."""
+        return self._on_review("Going on", lambda r: r.answer(token, approved))
 
     @_own_page
     def stop_workflow(self) -> dict:
@@ -582,7 +648,7 @@ class Api:
                 if not isinstance(tool, str) or tool not in known:
                     raise PdfUserError(f"Step {n}: {tool!r} can't be a step in a workflow"
                                        if isinstance(tool, str) else f"Step {n} has no tool")
-                server._step_args(n, step, server._step_runners())
+                server._step_args(n, _plain_steps([step])[0][0], server._step_runners())
                 fields = {f["name"] for f in known[tool]["fields"]}
                 unknown = sorted(set(step.get("args") or {}) - fields)
                 if unknown:      # as a saved one is described: it would open with a problem
@@ -670,8 +736,8 @@ class Api:
         for workflow_id in self._watcher.state():
             self._watcher.stop(workflow_id)
         with self._lock:
-            if self._watch_running is not None:
-                self._stop.set()
+            if self._watch_running is not None or self._reviewer is not None:
+                self._stop.set()                 # nobody is left to ask
         self._saved.let_go()
 
     def _watch_no_more(self, workflow_id: str) -> bool:
@@ -703,6 +769,8 @@ class Api:
         if wf["options"].get("overwrite"):
             raise watch.Unwatchable('It can\'t be watched with "Replace files that already '
                                     'exist" ticked: open it, untick that and save the changes')
+        if wf["reviews"]:
+            raise watch.Unwatchable(REVIEWS)
         if not wf["quick"]:
             raise watch.Unwatchable("It needs something from you each time it runs, so it "
                                     "can't run by itself")
@@ -821,7 +889,8 @@ class Api:
     def _described(self, record: dict, known: dict) -> dict:
         """A saved workflow for the page: what's kept (less any password a file held), and
         what to know about it: *problem* (why it can't run here, or None), *retype* (the
-        steps whose password must be typed again), *results* (its own folder, inside
+        steps whose password must be typed again), *reviews* (it asks the user what to
+        redact, so it can't run by itself), *results* (its own folder, inside
         "processed", used when it names no folder to save into), and *quick* (it can run
         without being opened: it has a folder, needs nothing typed, and doesn't replace
         files in a folder of its own choosing, which the list wouldn't have asked about)."""
@@ -845,7 +914,8 @@ class Api:
                 retype.append(form["title"])
             elif not unknown:    # as it would run: a value a file holds may not be one
                 try:
-                    server._step_args(n, {"tool": step["tool"], "args": args},
+                    server._step_args(n, _plain_steps([{"tool": step["tool"],
+                                                        "args": args}])[0][0],
                                       server._step_runners())
                 except server.ToolError as exc:
                     problem = problem or str(exc)
@@ -856,6 +926,7 @@ class Api:
         return {"id": record["id"], "name": record["name"], "saved": record["saved"],
                 "steps": steps, "options": record["options"], "problem": problem,
                 "retype": retype, "results": record["results"],
+                "reviews": bool(_plain_steps(steps)[1]),
                 "quick": (bool(record["options"].get("folder")) and not problem and not retype
                           and not picture
                           and not (record["options"].get("overwrite")
@@ -1021,6 +1092,22 @@ class Api:
             if made in Path(path).parents:
                 settings = dataclasses.replace(settings, root=made)
         return require_input(path, settings)
+
+
+def _plain_steps(steps) -> tuple:
+    """A workflow's steps as the server takes them, and the numbers of those that ask the
+    user first: "review" is the app's own option of a Redact step."""
+    if not isinstance(steps, list):
+        return steps, set()
+    plain, reviewed = [], set()
+    for n, step in enumerate(steps, 1):
+        args = step.get("args") if isinstance(step, dict) else None
+        if isinstance(args, dict) and "review" in args and step.get("tool") == "redact_pdf":
+            if args["review"] is not False:      # if in doubt, ask
+                reviewed.add(n)
+            step = {**step, "args": {k: v for k, v in args.items() if k != "review"}}
+        plain.append(step)
+    return plain, reviewed
 
 
 def _in_app_words(error: str) -> str:

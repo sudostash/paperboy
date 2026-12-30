@@ -204,7 +204,13 @@ left watching its folder.
   the PDFs and click **Run workflow**. *Remove personal data* is the only one
   that redacts what's on the pages.
 - **Redact personal data in many PDFs:** tick the kinds under **Personal data** in a
-  Redact step (or in Redact, for one PDF). All that's found is removed without showing you
+  Redact step (or in Redact, for one PDF). Tick **Let me check each item first** in the step
+  and the workflow stops at each PDF, lists what it found and marks it on the pages: untick
+  what should stay, and add a name or an address it doesn't recognise (**Find it too** looks
+  for it in this PDF and those after it). A comment or form field goes whole if part of it
+  does, and up to 1,000 items can be checked in one PDF. **Skip this PDF** saves no copy of it. What you
+  add isn't kept once the workflow has run. A workflow that asks can't watch a folder.
+  Without that box, all that's found is removed without showing you
   each item, so check the copies before sharing: names and addresses aren't recognised
   (add them as words), something written unusually can be missed, and a number that only
   looks like a phone or card number can go. A PDF with none says **No matches** and gets
@@ -804,7 +810,11 @@ All configuration is environment variables. Sensible defaults; nothing is requir
   removes everything of the kinds asked for that it finds, with no review, from the pages
   and from the file's details, bookmarks, comments and form values. It finds what
   `find_sensitive_data` does, with the same gaps, and lists it masked (`***1111`), so the
-  data doesn't reach the assistant. Scanned pages are listed as having no text.
+  data doesn't reach the assistant. Scanned pages are listed as having no text. In the
+  app, a workflow's Redact step can ask you first: only what you leave ticked goes from the
+  pages. Copies of it, and anything else of the kinds asked for in the file's details,
+  bookmarks, comments and form values, go too, except words you chose to keep. The copy is
+  searched again before it's saved, and what comes to light then is put to you as well.
 - **You approve each redaction with `redact_sensitive_data`.** It never redacts
   what the assistant picks. It opens a one-time review page on `127.0.0.1` (served as the
   password page is: unguessable token, exact `Host`, never logged, expires after 30

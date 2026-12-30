@@ -7,6 +7,12 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Let me check each item first**, in a workflow's Redact step in the app: the workflow
+  stops at each PDF, lists what it found and marks it on the pages. Untick what should stay;
+  **Find it too** adds a name, an address or anything else it doesn't recognise, and looks
+  for it in the PDFs after it. Off for the workflows you have; on in the starter *Remove
+  personal data*. A workflow that asks can't watch a folder, and an older Paperboy refuses
+  to run it rather than redact without asking.
 - **Notify me when a watched folder's new PDFs are done, or one fails**, under **My
   workflows** in the app: a notification from the system, one for the PDFs added together
   and not one each, and one if the workflow can't run or its watch ends by itself. It says

@@ -1256,8 +1256,9 @@ def test_a_steps_form_fills_only_what_the_step_takes(tool):
     screen = C.by_tool()[tool]
     step = C.step_json(screen, getattr(server, tool))
     params = set(inspect.signature(getattr(server, tool)).parameters) - C.STEP_OWN
-    names = {f["name"] for f in step["fields"]}
+    names = {f["name"] for f in step["fields"]} - {f.name for f in C.STEP_ONLY.get(tool, ())}
     assert names <= params and not names & C.STEP_OWN
+    assert not {f.name for f in C.STEP_ONLY.get(tool, ())} & params     # the app's alone
     for f in step["fields"]:
         assert f["kind"] not in C.STEP_PER_FILE and not f["grid"] and not f["of"]
     # What's left out is only what the workflow gives each PDF or what needs one PDF.
@@ -1596,7 +1597,8 @@ def test_a_workflow_reports_its_progress_while_it_runs(api, make_pdf, monkeypatc
     assert api.workflow_progress() is None
     reply = api.run("batch_process", {"input_paths": [str(a)], "steps": WATERMARK})
     assert reply["result"]["done"] == 1
-    assert seen == [{"done": 0, "total": 1, "message": "1 of 1: “a.pdf”", "stopping": False}]
+    assert seen == [{"done": 0, "total": 1, "message": "1 of 1: “a.pdf”", "stopping": False,
+                     "review": None}]
     assert api.workflow_progress() is None and server._PROGRESS.get() is None
 
 

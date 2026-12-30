@@ -343,18 +343,33 @@ def play(page, folder: Path, pause: float, api: Api) -> None:
     film.point("[data-notify]")                    # the system's notifications, which aren't filmed
     film.wait(2)
 
-    # A name and personal data redacted from every PDF of a folder: one has them, one
+    # Personal data and a name redacted from every PDF of a folder: one has them, one
     # doesn't (no matches, and no copy), and one is a scan, whose words can't be searched,
     # so it says so.
     film.click("#menu button[data-tool=batch_process]")
     film.click("[data-field=folder] button:has-text('Choose…')")
     film.choose(".step-add select", "redact_pdf")
     film.click(".step-add button")
-    film.type(".step[data-step=redact_pdf] [data-field=texts] textarea", "Jordan Rivera")
     for kind in ("email", "phone", "card_number"):          # and personal data, by kind
         film.click(f".step[data-step=redact_pdf] [data-field=kinds] input[value={kind}]")
+    film.click(".step[data-step=redact_pdf] [data-field=review] input")
     film.type("[data-field=name_pattern] input", "{name}-redacted")
-    film.run()
+    film.click("button.primary")
+    # Each PDF's items are checked first: one stays, and the name is added by hand.
+    page.wait_for_selector("[data-review]:has-text('bank-statement.pdf') .found")
+    film.wait(2)
+    film.click("[data-review] .found-list li:last-child input")
+    film.type("[data-review] input[type=text]", "Jordan Rivera")
+    film.click("[data-review-add]")
+    page.wait_for_selector("[data-review] .help:has-text('Found in')")
+    film.point("[data-review] .pageview")
+    film.wait(2.5)
+    film.click("[data-review-go]")
+    for name in ("report.pdf", "scanned-letter.pdf"):       # nothing to remove from these
+        page.wait_for_selector(f"[data-review]:has-text('{name}')")
+        film.wait(1.5)
+        film.click("[data-review-go]")
+    page.wait_for_selector(".status .callout", timeout=60_000)
     film.point("[data-still-there]")
     film.wait(4)
 

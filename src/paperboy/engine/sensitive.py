@@ -78,7 +78,17 @@ def detect(path: Path, settings: Settings, kinds: list[str] | None = None,
     with *snippets*, a JPEG of where each is on its page), the pages searched and
     those without text, and a digest of the file's bytes, which a review is bound to."""
     kinds, texts = _check(kinds, texts)
-    data = path.read_bytes()
+    return search(path.read_bytes(), settings, kinds, texts, [], pages, password,
+                  snippets=snippets, most=MAX_FINDINGS)
+
+
+def search(data: bytes, settings: Settings, kinds: list[str], texts: list[str],
+           patterns: list[str], pages: str | None = None, password: str | None = None,
+           match_case: bool = False, whole_word: bool = False,
+           snippets: bool = False, most: int = MAX_FINDINGS) -> dict:
+    """detect, for a file's bytes and for what redact_pdf looks for (all of it checked
+    already): the patterns' matches are of the kind "custom", as the texts' are. *most*: the
+    findings it may hold."""
     deadline = time.monotonic() + REDACT_TIME_LIMIT_S
     with open_pdf(data, settings, password) as pdf:
         require_copy_permission(pdf, "finding personal data")
@@ -92,18 +102,19 @@ def detect(path: Path, settings: Settings, kinds: list[str] | None = None,
             raise PdfUserError(f"Pages {', '.join(map(str, heavy[:20]))} have too much "
                                "content to search safely; leave them out with pages")
         plain = _plain(pdf)
-    patterns = [PATTERN_OF[k] for k in kinds]
+    patterns = list(dict.fromkeys([*patterns, *(PATTERN_OF[k] for k in kinds)]))
     doc = _open(_flattened(plain, deadline))  # text in form fields and comments counts too
     try:
-        matches, without = _find(doc, targets, texts, patterns, False, False, deadline)
+        matches, without = _find(doc, targets, texts, patterns, match_case, whole_word,
+                                 deadline)
         found = []
         for index, source, text, rects in matches:
-            kind = "custom" if source in texts else SEARCHES[source]
+            kind = "custom" if source in texts else SEARCHES.get(source, "custom")
             if rects:
                 found.append({"kind": kind, "page": index + 1, "text": text,
                               "rects": [list(r) for r in rects]})
-        if len(found) > 4 * MAX_FINDINGS:  # before comparing them all with each other
-            raise PdfUserError(f"Over {MAX_FINDINGS} items found; choose fewer pages or "
+        if len(found) > 4 * most:  # before comparing them all with each other
+            raise PdfUserError(f"Over {most} items found; choose fewer pages or "
                                "kinds at a time")
         found.sort(key=lambda f: _PRIORITY.index(f["kind"]))
         # A finding wholly inside another is the same text (a card-like run in an IBAN, a
@@ -114,8 +125,8 @@ def detect(path: Path, settings: Settings, kinds: list[str] | None = None,
                            for m, k in enumerate(found))]
         kept.sort(key=lambda f: (f["page"], -max(r[3] for r in f["rects"]),
                                  min(r[0] for r in f["rects"])))
-        if len(kept) > MAX_FINDINGS:
-            raise PdfUserError(f"Over {MAX_FINDINGS} items found; choose fewer pages or "
+        if len(kept) > most:
+            raise PdfUserError(f"Over {most} items found; choose fewer pages or "
                                "kinds at a time")
         for n, f in enumerate(kept, 1):
             f["id"] = n
