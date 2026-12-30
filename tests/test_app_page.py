@@ -3030,3 +3030,56 @@ def test_leaving_the_list_before_it_loads_shows_the_new_screen(app):
     app.wait_for_timeout(200)
     assert app.inner_text("#screen h1") == "Make smaller"
     assert app.locator("#screen [data-page=saved]").count() == 0
+
+
+def test_of_many_results_those_to_look_at_are_first_and_the_rest_on_request(app, tmp_path):
+    def result(n, **more):
+        return {"input": f"/x/{n:04}.pdf", "output": f"/y/{n:04}.pdf", "status": "done",
+                "error": None, **more}
+    files = [result(n) for n in range(1200)]
+    files[700] = result(700, status="failed", output=None, error="Broken")
+    files[900] = result(900, pages_without_text=[2])
+    files[950] = result(950, status="skipped", why="steps")
+    files[951] = result(951, status="skipped", why="done")
+    app.api.run = lambda tool, args: {"result": {
+        "output_dir": "/y", "done": 1197, "no_matches": 0, "failed": 1, "not_run": 0,
+        "skipped": 2, "stopped": None, "files": files}}
+    (tmp_path / "in").mkdir()
+    show(app, "batch_process")
+    app.api.picks.append(str(tmp_path / "in"))
+    field(app, "folder").locator("button").click()
+    add_step(app, "optimize_pdf")
+    app.click("button.primary")
+    rows = app.locator(".workflow-files tbody tr td:first-child")
+    app.wait_for_selector("[data-more]")
+    assert rows.count() == 100
+    assert rows.all_inner_texts()[:4] == ["0700.pdf", "0900.pdf", "0950.pdf", "0000.pdf"]
+    assert "100 of 1,200 PDFs are listed" in app.inner_text("[data-more]")
+    assert app.locator("[data-again]").inner_text() == "Retry 1 failed"
+    app.click("[data-more] button")
+    assert rows.count() == 1200 and len(set(rows.all_inner_texts())) == 1200
+    assert app.locator("[data-more]").count() == 0
+    assert app.evaluate("document.activeElement.getAttribute('aria-label')") == \
+        "Open the result of 0097.pdf"
+    # A row with nothing to click takes the focus itself.
+    files[:] = [result(n, status="not_run", output=None) for n in range(150)]
+    app.click("button.primary")
+    app.wait_for_selector("[data-more]:has-text('100 of 150')")
+    app.click("[data-more] button")
+    assert app.evaluate("document.activeElement.innerText").startswith("0100.pdf")
+
+
+def test_a_watched_folders_list_is_drawn_whole(app, tmp_path):
+    build_and_save(app, tmp_path)
+    [wf] = kept(app)
+    files = [{"input": f"/x/{n:04}.pdf", "output": f"/y/{n:04}.pdf", "status": "done",
+              "error": None} for n in range(150)]
+    now = {wf["id"]: {"watching": True, "running": False, "error": None, "output_dir": "/y",
+                      "unfinished": [], "files": files}}
+    app.api.watch_workflow = lambda *a: {"watching": now}
+    app.api.watching = lambda: now
+    open_saved(app)
+    app.click("[data-watch]")
+    app.wait_for_selector(".watching:has-text('150 of 150')")
+    assert app.locator("[data-watch-status] tbody tr").count() == 150      # the newest too
+    assert app.locator("[data-watch-status] [data-more]").count() == 0

@@ -2277,6 +2277,8 @@
     return said.length ? h("div", { class: "callout warn small", "data-still-there": "", text: said.join(" ") }) : null;
   }
 
+  const SHOWN_FILES = 100;     // PDFs of a result listed at first
+
   // A workflow's results: how many were done, and each PDF's.
   function workflowResult(result) {
     const files = Array.isArray(result.files) ? result.files : [];
@@ -2293,7 +2295,12 @@
     if (result.failed) said.push(`${result.failed} failed`);
     if (result.not_run) said.push(`${result.not_run} not run`);
     const unsure = files.filter(isUnsure).length;
-    const rows = files.map((f) => h("tr", { "data-status": f.status },
+    // Of many, those to look at come first, and the rest are drawn when asked for.
+    // (A watched folder's list is short, and drawn again with each PDF: it stays whole.)
+    const many = files.length > SHOWN_FILES && !result.watched;
+    const fine = (f) => !isUnsure(f) && (f.status === "done" || (f.status === "skipped" && f.why === "done"));
+    const order = many ? [...files.filter((f) => !fine(f)), ...files.filter(fine)] : files;
+    const row = (f) => h("tr", { "data-status": f.status },
       h("td", { text: basename(f.input) }),
       h("td", {}, f.status === "no_matches"
         ? h("span", { class: "muted", text: noMatches(f) })
@@ -2309,7 +2316,18 @@
                                      onclick: () => api.open(f.output) }) : null)
         : h("span", { class: f.status === "failed" ? "bad" : "muted",
                       text: f.status === "failed" ? f.error || "Failed" : "Not run" }),
-        stillThere(f))));
+        stillThere(f)));
+    const body = h("tbody", {}, (many ? order.slice(0, SHOWN_FILES) : order).map(row));
+    const more = many ? h("div", { class: "row", "data-more": "" },
+      h("span", { class: "muted", text: `${SHOWN_FILES} of ${files.length.toLocaleString()} PDFs are listed, any to look at first.` }),
+      h("button", { type: "button", class: "btn small", text: "Show all", onclick: () => {
+        const next = body.children.length;
+        body.append(...order.slice(next).map(row));
+        more.remove();
+        const first = body.children[next];
+        first.tabIndex = -1;                    // so that a row without a button takes the focus
+        (first.querySelector("button") || first).focus();
+      } })) : null;
     return h("div", {},
       h("div", { class: `callout ${result.failed || result.not_run || stale || unsure || (result.no_matches && !result.done) ? "warn" : "good"}` },
         h("h2", { text: said.join(", ") }),
@@ -2326,7 +2344,7 @@
         result.watched ? null : againButton({ ...result, files })),
       h("div", { class: "table-wrap" }, h("table", { class: "result-table workflow-files" },
         h("thead", {}, h("tr", {}, h("th", { text: "PDF" }), h("th", { text: "Result" }))),
-        h("tbody", {}, rows))));
+        body)), more);
   }
 
   function success(result, screen) {

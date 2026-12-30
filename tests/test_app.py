@@ -534,6 +534,7 @@ def test_the_app_opens_a_window(monkeypatch):
     assert made["js_api"]._window is made["window"] and listened == [made["window"]]
     assert made["js_api"]._home == "file:///app"
     assert made["start"] == {"debug": True, "private_mode": True}
+    assert "still running" in made["localization"]["global.quitConfirmation"]
     assert made["html"] == W.page() and made["min_size"] == W.MIN_SIZE
     assert os.environ["PATH"] == "/usr/bin:/bin:/opt/homebrew/bin"   # before the tools
 
@@ -1370,11 +1371,31 @@ def test_an_empty_folder_says_how_to_include_its_subfolders(api, tmp_path):
 
 
 def test_a_folder_with_too_many_pdfs_is_refused(api, tmp_path, monkeypatch):
-    monkeypatch.setattr(server, "BATCH_MAX_FILES", 2)
+    monkeypatch.setattr(A, "MAX_PDFS", 2)
     for n in range(3):
         _make_pdf_at(tmp_path / f"{n}.pdf")
     reply = api.run("batch_process", {"folder": str(tmp_path), "steps": WATERMARK})
     assert "has 3 PDFs; a workflow can run on at most 2" in reply["error"]
+
+
+def test_a_folder_of_more_than_an_ai_may_have_runs(api, tmp_path, monkeypatch):
+    monkeypatch.setattr(server, "_run_plan", lambda src, plan, out, *a: {
+        "steps": [], "password_protected": False, "permissions_restricted": False,
+        "user_password_changed": False})
+    first = _make_pdf_at(tmp_path / "0.pdf").read_bytes()
+    for n in range(1, 1000):
+        (tmp_path / f"{n}.pdf").write_bytes(first)
+    args = {"folder": str(tmp_path), "steps": WATERMARK}
+    assert api.run("batch_process", args)["result"]["done"] == 1000
+    assert server._BATCH_LIMITS.get() is None                          # for that run only
+    (tmp_path / "1000.pdf").write_bytes(first)
+    assert "has 1001 PDFs; a workflow can run on at most 1,000. Choose a smaller folder" in \
+        api.run("batch_process", args)["error"]
+
+
+def test_pdfs_picked_one_by_one_are_still_at_most_100(api, tmp_path):
+    reply = api.run("batch_process", {"input_paths": ["a.pdf"] * 101, "steps": WATERMARK})
+    assert "100" in reply["error"]
 
 
 def test_a_folder_too_big_to_list_is_refused(api, tmp_path, monkeypatch):
@@ -2061,7 +2082,7 @@ def test_a_pdf_that_failed_is_tried_again(api, monthly):
 
 def test_the_most_pdfs_counts_only_those_to_run(api, monthly, monkeypatch):
     wf, folder = monthly
-    monkeypatch.setattr(server, "BATCH_MAX_FILES", 2)
+    monkeypatch.setattr(A, "MAX_PDFS", 2)
     for name in ("feb.pdf", "mar.pdf"):
         _make_pdf_at(folder / name)
     assert run_saved(api, wf)["result"]["done"] == 2                    # with jan, three
@@ -2129,3 +2150,121 @@ def test_a_workflow_that_would_replace_results_says_so_in_the_screens_words(api,
     assert "overwrite" not in said and "output_dir" not in said
     again = api.run("batch_process", {**args, "overwrite": True})
     assert again["result"]["done"] == 1
+
+
+# --------------------------------------------------------------------------- #
+# Long runs: kept as they go, awake, and closed on purpose
+# --------------------------------------------------------------------------- #
+
+
+def saved_on(api, folder, count):
+    folder.mkdir()
+    for n in range(count):
+        _make_pdf_at(folder / f"{n}.pdf")
+    return api.save_workflow("Long", WATERMARK, {"folder": str(folder)})["saved"]
+
+
+def test_a_run_cut_short_is_remembered_and_the_next_carries_on(api, tmp_path, monkeypatch):
+    wf, real, runs = saved_on(api, tmp_path / "in", 4), server._run_plan, []
+
+    def dies(*args):
+        runs.append(args)
+        if len(runs) == 3:
+            raise SystemExit            # as if the app went, with no chance to finish
+        return real(*args)
+    monkeypatch.setattr(A.done, "KEEP_EVERY_S", 0)
+    monkeypatch.setattr(server, "_run_plan", dies)
+    with pytest.raises(SystemExit):
+        run_saved(api, wf)
+    monkeypatch.setattr(server, "_run_plan", real)
+    result = run_saved(A.Api(api._settings), wf)["result"]
+    assert (result["done"], result["skipped"]) == (2, 2)
+    assert [f["why"] for f in result["files"] if f["status"] == "skipped"] == ["done", "done"]
+
+
+def test_a_quick_runs_results_are_kept_together(api, tmp_path, monkeypatch):
+    wf, real, kept = saved_on(api, tmp_path / "in", 3), api._saved.note_done, []
+    monkeypatch.setattr(api._saved, "note_done",
+                        lambda i, new: (kept.append(len(new)), real(i, new)))
+    assert run_saved(api, wf)["result"]["done"] == 3
+    assert kept == [3]
+
+
+def test_a_result_changed_during_the_run_isnt_taken_for_the_workflows(api, tmp_path, monkeypatch):
+    wf, real, runs = saved_on(api, tmp_path / "in", 2), server._run_plan, []
+
+    def then_edits(src, plan, out, *rest):
+        if runs:
+            runs[0].write_bytes(b"the user's own")
+        runs.append(out)
+        return real(src, plan, out, *rest)
+    monkeypatch.setattr(server, "_run_plan", then_edits)
+    run_saved(api, wf)
+    monkeypatch.setattr(server, "_run_plan", real)
+    why = {Path(f["input"]).name: f["why"] for f in run_saved(api, wf)["result"]["files"]}
+    assert why == {"0.pdf": "other", "1.pdf": "done"}
+
+
+def test_trying_a_workflow_isnt_kept_as_done(api, tmp_path, monkeypatch):
+    wf = saved_on(api, tmp_path / "in", 1)
+    monkeypatch.setattr(A.done, "KEEP_EVERY_S", 0)
+    assert "result" in run_saved(api, wf, tried=[])
+    assert api._saved.done(wf["id"]) == {}
+
+
+def test_closing_the_window_asks_during_a_run_and_ends_it(api, tmp_path, monkeypatch):
+    wf, real, asked = saved_on(api, tmp_path / "in", 3), server._run_plan, []
+    api._window = types.SimpleNamespace(confirm_close=False)
+
+    def closes(*args):
+        asked.append(api._window.confirm_close)
+        made = real(*args)
+        api._close()
+        return made
+    monkeypatch.setattr(server, "_run_plan", closes)
+    result = run_saved(api, wf)["result"]
+    assert (result["done"], result["not_run"]) == (1, 2)
+    assert asked[0] is True and api._window.confirm_close is False
+
+
+class Caffeinate:
+    """Stands in for the process that holds the Mac awake."""
+    made: typing.ClassVar[list] = []
+
+    def __init__(self, argv, **kwargs):
+        self.argv, self.ended = argv, False
+        self.made.append(self)
+
+    def terminate(self):
+        self.ended = True
+
+    def wait(self):
+        assert self.ended
+
+
+def test_a_mac_is_held_awake_only_while_a_workflow_runs(monkeypatch):
+    from paperboy.app import awake
+    monkeypatch.setattr(Caffeinate, "made", [])
+    monkeypatch.setattr(awake.subprocess, "Popen", Caffeinate)
+    monkeypatch.setattr(awake.sys, "platform", "darwin")
+    with pytest.raises(KeyError), awake.awake():
+        [held] = Caffeinate.made
+        assert held.argv == ["/usr/bin/caffeinate", "-i", "-w", str(os.getpid())]
+        assert not held.ended
+        raise KeyError
+    assert held.ended
+    with awake.awake(False):
+        pass
+    monkeypatch.setattr(awake.sys, "platform", "linux")
+    with awake.awake():
+        pass
+    assert len(Caffeinate.made) == 1
+
+
+def test_a_run_goes_on_where_nothing_can_hold_the_mac_awake(monkeypatch):
+    from paperboy.app import awake
+    monkeypatch.setattr(awake.sys, "platform", "darwin")
+    monkeypatch.setattr(awake, "CAFFEINATE", "/nowhere/caffeinate")
+    with awake.awake():
+        ran_on = True
+    assert ran_on

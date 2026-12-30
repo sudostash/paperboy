@@ -191,7 +191,12 @@ left watching its folder.
   typing the right password. A PDF in which a redaction finds none of your words
   says **No matches**, and gets no copy; if some of its pages are scans, it says which,
   because words in a picture can't be found (add **Make text searchable (OCR)** before the
-  redaction). Up to 100 PDFs and 20 steps at a time; Add a
+  redaction). Up to 1,000 PDFs from a folder (or
+  100 picked one by one) and 20 steps at a time. For a long run, save the workflow first: what
+  it has done is kept as it goes, so if Paperboy or the computer stops part-way, **Run now**
+  carries on with the rest. A Mac is kept from going to sleep by itself during a run, unless
+  it stops to ask you what to redact; keep a laptop's lid open, and on Windows or Linux turn sleep off
+  yourself. Closing the window during a run asks first, then stops it. Add a
   password and Make it PDF/A must be the last step. What's drawn or read from one PDF
   (boxes to redact, a form's fields, personal data to review) can't be a step; a step
   can redact words, patterns and kinds of personal data, and removing a password uses the one under **More
@@ -629,7 +634,8 @@ All configuration is environment variables. Sensible defaults; nothing is requir
   links out of the root) and works out every result's path before processing any file.
   It refuses a batch where a result would replace an input, two results would share a file,
   or results already exist (unless `overwrite`). It processes at most 100 files and stops
-  starting new ones after 30 minutes, and each file runs as a pipeline with the same
+  starting new ones after 30 minutes (in the app, which shows how far it has got and has a
+  **Stop** button, 1,000 files from a folder and 12 hours), and each file runs as a pipeline with the same
   limits. A password typed for a batch (`"ask"`) serves only the files you were asked
   about: if they change before it runs, nothing is done.
 - **Markdown is laid out, never run.** `markdown_to_pdf` shows raw HTML as text, makes

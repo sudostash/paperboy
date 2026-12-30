@@ -97,6 +97,12 @@ def tool_path(path: str) -> str:
 RESTART_GRACE = 4      # seconds the new window has to stay open before this one closes
 
 
+# What closing the window asks while a workflow the user started is running.
+CLOSING = {"global.quitConfirmation": "A workflow is still running. Quit and stop it? The PDFs "
+                                      "it has finished stay saved.",
+           "global.quit": "Quit", "global.cancel": "Cancel"}
+
+
 def restart(window) -> None:
     """Open the app again, as it was started, and close this window once the new one
     is running: after an update, the new process runs the new code. If it can't start,
@@ -132,7 +138,7 @@ def main(debug: bool = False) -> int:
     api = Api(updater=Checkout.find())
     window = webview.create_window(TITLE, html=page(), js_api=api, width=SIZE[0],
                                    height=SIZE[1], min_size=MIN_SIZE,
-                                   text_select=True)
+                                   text_select=True, localization=CLOSING)
     api._attach(window)
     api._restart = lambda: restart(window)
     window.events.loaded += lambda: loaded(window, api)

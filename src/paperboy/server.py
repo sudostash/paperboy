@@ -36,7 +36,7 @@ from .engine.review import redact_reviewed
 from .engine.survey import blank as _unread
 from .engine.survey import survey_pdf as _survey
 from .errors import NoMatches, PdfUserError, Stopped
-from .paths import prepare_output, require_input, resolve, same_file
+from .paths import SameFiles, prepare_output, require_input, resolve, same_file
 from .results import (
     AddCommentsResult,
     AttachmentsResult,
@@ -400,10 +400,18 @@ _BATCH_OWN_FOLDER: ContextVar[str | None] = ContextVar("paperboy_batch_own_folde
 # Called with each PDF of a batch and where its result would go: true leaves it out. The
 # app sets it, for a saved workflow to run only what it hasn't done.
 _BATCH_LEAVE_OUT: ContextVar = ContextVar("paperboy_batch_leave_out", default=None)
+# Called with the result of each PDF a batch has done, as soon as it is saved: the app keeps
+# them, so that a long run that ends abruptly isn't forgotten.
+_BATCH_DONE: ContextVar = ContextVar("paperboy_batch_done", default=None)
 # (A folder, PDFs already tried): a batch runs on one PDF only, the first it would run
 # that isn't one of those, and saves its result in that folder (the app's "Try it").
 _BATCH_TRIAL: ContextVar[tuple[Path, set[str]] | None] = ContextVar("paperboy_batch_trial",
                                                                     default=None)
+# (PDFs of a folder, seconds) a batch may take, in place of BATCH_MAX_FILES and
+# BATCH_TIME_LIMIT_S: the app sets it, whose user sees how far it has got and can stop it,
+# and whose results no assistant has to read.
+_BATCH_LIMITS: ContextVar[tuple[int, int] | None] = ContextVar("paperboy_batch_limits",
+                                                               default=None)
 # An Event that stops a batch once it's set, before its next step (the app's Stop button).
 _STOP: ContextVar = ContextVar("paperboy_stop", default=None)
 # Who approves what a batch's redact_pdf steps remove, item by item (an engine Reviewer,
@@ -2402,6 +2410,7 @@ def run_pipeline(
 
 BATCH_MAX_FILES = 100
 BATCH_TIME_LIMIT_S = 1800   # checked between files; each file has a pipeline's limits
+BATCH_LISTED = 10_000       # PDFs looked at in a folder, results of earlier runs included
 BATCH_FOLDER = "processed"  # the default output folder, inside the folder processed
 
 
@@ -2419,7 +2428,8 @@ def _batch_files(folder, input_paths, recursive: bool, limit: int = BATCH_MAX_FI
         base = resolve(folder, SETTINGS)
         chosen = _LIST_ROOT.get()
         settings = SETTINGS if chosen is None else dataclasses.replace(SETTINGS, root=chosen)
-        listed = engine.list_pdfs(settings, base, recursive, MAX_LISTED)
+        most = MAX_LISTED if _BATCH_LIMITS.get() is None else BATCH_LISTED
+        listed = engine.list_pdfs(settings, base, recursive, most, most)
         if listed["truncated"]:
             raise PdfUserError(f"Couldn't list every PDF in {base} (too many files or "
                                "folders); choose a smaller folder or pass input_paths")
@@ -2429,9 +2439,11 @@ def _batch_files(folder, input_paths, recursive: bool, limit: int = BATCH_MAX_FI
     if len(input_paths) > limit:
         raise PdfUserError(f"input_paths can name at most {limit} PDFs")
     files = [require_input(p, SETTINGS) for p in input_paths]
-    for i, src in enumerate(files):
-        if any(same_file(src, other) for other in files[:i]):
+    named = SameFiles()
+    for src in files:
+        if src in named:
             raise PdfUserError(f"input_paths names {_label(src)} twice")
+        named.add(src)
     try:
         return Path(os.path.commonpath([str(src.parent) for src in files])), files
     except ValueError:  # on different drives (Windows): no folder holds them all
@@ -2544,27 +2556,29 @@ def _batch_jobs(folder, input_paths, recursive: bool, output_dir, replace: bool,
     everything = planned
     if leave_out is not None:
         planned = [(name, out) for name, out in planned if not leave_out(name, out)]
-    if len(planned) > BATCH_MAX_FILES:
+    most = (_BATCH_LIMITS.get() or (BATCH_MAX_FILES,))[0]
+    if len(planned) > most:
         raise PdfUserError(f"{base} has {len(planned)} "
                            f"{'PDFs' if leave_out is None else 'PDFs to run'}; a batch can "
-                           f"process at most {BATCH_MAX_FILES}. Choose a smaller folder, or "
+                           f"process at most {most:,}. Choose a smaller folder, or "
                            "pass input_paths")
     trial = _BATCH_TRIAL.get()
     if trial is not None:   # one it has done will do, if it has done them all
         dest, tried = trial
         planned = [(name, dest / out.name) for name, out in planned or everything
                    if str(name) not in tried][:1]
-    inputs = [f.resolve() for f in files]
+    inputs, taken = SameFiles(f.resolve() for f in files), SameFiles()
     jobs, existing = [], []
     for name, out in planned:
-        if any(same_file(out, src) for src in inputs):
+        if out in inputs:
             raise PdfUserError(f"The result of {_label(name)} would replace an input; "
                                "choose another output_dir")
-        if any(same_file(out, taken) for _, taken in jobs):
+        if out in taken:
             raise PdfUserError(f"Two results would be saved as {out}; choose another "
                                "output_dir")
         if os.path.lexists(out) and not replace:
             existing.append(out)
+        taken.add(out)
         jobs.append((name, out))
     if existing:
         shown = ", ".join(str(p.relative_to(dest)) if _inside(p, dest) else str(p)
@@ -2663,11 +2677,13 @@ def batch_process(
         raise PdfUserError("The PDFs to process changed after the password was typed, and "
                            "it was given for those only; nothing was done. Run it again "
                            "to be asked for the new ones")
-    files, stopped = [], None
-    deadline = _clock() + BATCH_TIME_LIMIT_S
+    files, stopped, tell = [], None, _BATCH_DONE.get()
+    limit = (_BATCH_LIMITS.get() or (0, BATCH_TIME_LIMIT_S))[1]
+    deadline = _clock() + limit
     for i, (name, out) in enumerate(jobs):
         if stopped is None and i and _clock() > deadline:
-            stopped = f"The batch took over {BATCH_TIME_LIMIT_S // 60} minutes"
+            stopped = "The batch took over " + (
+                f"{limit // 60} minutes" if limit < 7200 else f"{limit // 3600} hours")
         if stopped is not None:
             files.append(_skipped(name, "not_run", None))
             continue
@@ -2707,6 +2723,8 @@ def batch_process(
             files.append({"input": str(name), "output": str(out), "status": "done",
                           "error": None, "found_in": [], "elsewhere_unchecked": False,
                           "earlier_output": None, **_unsearched(ran["steps"]), **ran})
+            if tell is not None:
+                tell(files[-1])
             continue
         if stop_on_error and files[-1]["status"] == "failed":
             stopped = f"{_label(name)} failed (stop_on_error)"

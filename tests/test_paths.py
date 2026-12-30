@@ -1,11 +1,13 @@
 """Path confinement, size caps, and overwrite policy."""
 from __future__ import annotations
 
+import os
+
 import pytest
 
 from paperboy.config import Settings
 from paperboy.errors import PdfUserError
-from paperboy.paths import prepare_output, require_input, resolve
+from paperboy.paths import SameFiles, prepare_output, require_input, resolve, same_file
 
 
 def test_outside_root_rejected(tmp_path):
@@ -202,3 +204,17 @@ def test_output_case_variant_of_input_is_refused_on_case_insensitive_fs(doc, set
     with pytest.raises(PdfUserError, match="same as the input"):
         prepare_output(doc, str(upper), "_x", True, settings)
 
+
+
+def test_same_files_finds_a_file_by_any_of_its_names(tmp_path):
+    a, b, missing = tmp_path / "a.pdf", tmp_path / "b.pdf", tmp_path / "no.pdf"
+    a.write_bytes(b"a")
+    b.write_bytes(b"b")
+    os.link(a, tmp_path / "linked.pdf")
+    (tmp_path / "pointer.pdf").symlink_to(a)
+    files = SameFiles([a, missing])
+    for path in (a, b, missing, tmp_path / "linked.pdf", tmp_path / "pointer.pdf",
+                 tmp_path / "A.PDF", tmp_path / "other.pdf"):
+        assert (path in files) == (same_file(path, a) or same_file(path, missing)), path
+    files.add(b)
+    assert b in files and a not in SameFiles()

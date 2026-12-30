@@ -50,7 +50,7 @@ from pydantic_core import to_jsonable_python
 from .. import __version__
 from ..config import Settings
 from ..errors import PdfUserError
-from . import catalog, done, notify, reviewer, saved, watch
+from . import awake, catalog, done, notify, reviewer, saved, watch
 
 logger = logging.getLogger("paperboy.app")
 
@@ -63,6 +63,8 @@ PAGE_PX = 1400                 # a page's long side in the page view (Redact's b
 GRID_PX = 220                  # a page's long side in the page grids (choosing pages)
 MAX_REVIEWS = 4                # searches for personal data kept for Redact to use
 REVIEW_LIFETIME_S = 1800       # a search expires after this, as the review page's links do
+MAX_PDFS = 1000                # PDFs of a folder one run of a workflow takes
+MAX_RUN_S = 12 * 3600          # and the longest it goes on starting them: overnight
 PDF_END = 2048                 # where in a PDF its end is looked for, from the last byte
 # batch_process's words for an AI, and the workflow screen's for the same thing.
 WORKFLOW_WORDS = (
@@ -481,6 +483,7 @@ class Api:
             self._stop.clear()
             self._watch_running = watched
             self._reviewer = reviewer.Reviewer(reviewed, self._stop) if reviewed else None
+        self._ask_to_close(watched is None)
 
         def note(done: int, total: int, message: str) -> None:
             with self._lock:
@@ -494,11 +497,16 @@ class Api:
         stopping = server._STOP.set(self._stop)
         trying = server._BATCH_TRIAL.set(None)
         reviewing = server._REVIEWER.set(self._reviewer)
+        allowing = server._BATCH_LIMITS.set((MAX_PDFS, MAX_RUN_S))
+        keeping = server._BATCH_DONE.set(before.note if before and tried is None else None)
         try:
             if tried is not None:
                 server._BATCH_TRIAL.set((self._new_trial(), set(tried)))
-            reply = self._call("batch_process", args)
+            with awake.awake(not reviewed):      # one that asks may be left unanswered
+                reply = self._call("batch_process", args)
         finally:
+            server._BATCH_DONE.reset(keeping)
+            server._BATCH_LIMITS.reset(allowing)
             server._REVIEWER.reset(reviewing)
             server._BATCH_TRIAL.reset(trying)
             server._STOP.reset(stopping)
@@ -509,6 +517,7 @@ class Api:
             with self._lock:
                 self._progress = None
                 self._watch_running = self._reviewer = None
+            self._ask_to_close(False)
         if "error" in reply:                     # said as the app's screen says it
             reply["error"] = _in_app_words(reply["error"])
         elif tried is not None:      # nothing was saved in the workflow's own place
@@ -522,6 +531,12 @@ class Api:
             return {"error": "The PDFs to try again aren't among those chosen now: click Run "
                              "workflow instead"}
         return reply
+
+    def _ask_to_close(self, ask: bool) -> None:
+        """Whether closing the window asks first (window.CLOSING), as it does while a run
+        the user started is going. pywebview reads it as the window closes."""
+        if self._window is not None:
+            self._window.confirm_close = ask
 
     def _new_trial(self) -> Path:
         """An empty folder, private to the user, for a trial's result; the last one goes."""
@@ -731,13 +746,14 @@ class Api:
             self._watcher.resume(workflow_id)
 
     def _close(self) -> None:
-        """The window has closed: watch nothing more, though a tool the user started may
-        be finishing, so that another copy of the app can."""
+        """The window has closed: watch nothing more, so that another copy of the app can,
+        and end a workflow after the step it's on: nobody would see it, or could stop it.
+        (A single tool the user started may be finishing.)"""
         for workflow_id in self._watcher.state():
             self._watcher.stop(workflow_id)
         with self._lock:
-            if self._watch_running is not None or self._reviewer is not None:
-                self._stop.set()                 # nobody is left to ask
+            if self._progress is not None:
+                self._stop.set()
         self._saved.let_go()
 
     def _watch_no_more(self, workflow_id: str) -> bool:
@@ -787,6 +803,7 @@ class Api:
         folder = resolve(options["folder"], self._settings)
         listing = server._LIST_ROOT.set(folder)
         saving = server._BATCH_OWN_FOLDER.set(wf["results"])
+        allowing = server._BATCH_LIMITS.set((MAX_PDFS, MAX_RUN_S))
         try:
             _, _, files = server._batch_sources(str(folder), None,
                                                 options.get("recursive", False),
@@ -794,6 +811,7 @@ class Api:
         except PdfUserError as exc:
             raise PdfUserError(_in_app_words(str(exc))) from None
         finally:
+            server._BATCH_LIMITS.reset(allowing)
             server._BATCH_OWN_FOLDER.reset(saving)
             server._LIST_ROOT.reset(listing)
         self._not_in_circles(workflow_id, wf)
