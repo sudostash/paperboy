@@ -6,7 +6,9 @@ import html
 import re
 import threading
 import time
+import tracemalloc
 from pathlib import Path
+from types import SimpleNamespace
 
 import pikepdf
 import pytest
@@ -197,13 +199,46 @@ def test_keeping_an_item_repeated_in_a_long_comment_is_quick(redact, tmp_path):
 def test_looking_for_what_to_keep_stops_at_the_time_limit():
     keep = redact_engine._Keep([re.compile("a")], time.monotonic() - 1)
     with pytest.raises(PdfUserError, match="took over"):
-        keep.holds("aaa", 0, 1)
+        keep.staying("aaa")
+    with pytest.raises(PdfUserError, match="took over"):
+        redact_engine._Unescaped("&lt;", time.monotonic() - 1).raw(0, 1)
+
+
+def test_a_long_look_for_one_text_stops_at_the_time_limit(monkeypatch):
+    keep = redact_engine._Keep([re.compile("a")], 10)
+    times = iter([0, 11])
+    monkeypatch.setattr(redact_engine, "time", SimpleNamespace(monotonic=lambda: next(times)))
+    with pytest.raises(PdfUserError, match="took over"):
+        keep.staying("a" * 5000)
+
+
+def test_the_same_long_comment_twice_is_quick_too(redact, tmp_path):
+    text = "Jo Bloggs Jo " * 100_000
+    src = rich(tmp_path / "a.pdf", text, "Jo Bloggs", "Jo")
+    with pikepdf.open(src, allow_overwriting_input=True) as made:
+        made.Root.Extra = pikepdf.Dictionary(RC=made.make_stream(text.encode()))
+        made.save(src)
+    began = time.monotonic()
+    _, out = redact(src, Chooses("Jo Bloggs"), texts=["Jo Bloggs", "Jo"])
+    assert time.monotonic() - began < 30
+    assert rich_text(out) == "Jo Bloggs [redacted] " * 100_000
+
+
+def test_character_references_dont_take_much_memory():
+    text = "&lt" * 1_000_000 + " "
+    tracemalloc.start()
+    try:
+        got = redact_engine._Unescaped(text, time.monotonic() + 60)
+        assert got.raw(1_000_000, 1_000_001) == (3_000_000, 3_000_001)
+        assert tracemalloc.get_traced_memory()[0] < 60_000_000          # 32 bytes for each
+    finally:
+        tracemalloc.stop()
 
 
 @pytest.mark.parametrize("text", ["", "a & b", "&amp;", "x&lt;y&gt;z&#0;&#x41;&notit &bogus;",
                                   "&#1;&#1;ab&#74;o", "&fjlig;x"])
 def test_decoded_text_knows_where_its_characters_were(text):
-    got = redact_engine._Unescaped(text)
+    got = redact_engine._Unescaped(text, time.monotonic() + 60)
     assert got.plain == html.unescape(text)
     for at, char in enumerate(got.plain):
         start, end = got.raw(at, at + 1)
