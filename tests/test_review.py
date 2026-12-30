@@ -62,7 +62,7 @@ def redact(settings, tmp_path, monkeypatch):
 
     def run(src, who, **args):
         out = tmp_path / "out.pdf"
-        return engine.redact_reviewed(src, out, settings, who, **args), out
+        return R.redact_reviewed(src, out, settings, who, **args), out
     return run
 
 

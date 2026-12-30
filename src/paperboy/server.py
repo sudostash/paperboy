@@ -32,6 +32,7 @@ from .config import Settings
 from .engine import sensitive
 from .engine.base import KNOWN_USER_PASSWORD, known_user_password, open_pdf
 from .engine.files import MAX_RESULTS as MAX_LISTED
+from .engine.review import redact_reviewed
 from .engine.survey import blank as _unread
 from .engine.survey import survey_pdf as _survey
 from .errors import NoMatches, PdfUserError, Stopped
@@ -2323,7 +2324,7 @@ def _run_plan(src: Path, plan: list, out: Path, replace: bool, password: str | N
                 made = Path(tmp) / f"step{n:02d}.pdf"
                 try:
                     if reviewer is not None and n in reviewer.steps:
-                        result = engine.redact_reviewed(
+                        result = redact_reviewed(
                             current, made, SETTINGS, reviewer, password=pw, **args)
                     else:
                         result = runners[tool](current, made, args, pw)
