@@ -3083,3 +3083,127 @@ def test_a_watched_folders_list_is_drawn_whole(app, tmp_path):
     app.wait_for_selector(".watching:has-text('150 of 150')")
     assert app.locator("[data-watch-status] tbody tr").count() == 150      # the newest too
     assert app.locator("[data-watch-status] [data-more]").count() == 0
+
+
+# --- sharing workflows -----------------------------------------------------------------------
+
+
+def test_a_workflow_is_shared_as_a_file_and_opened_from_one(app, tmp_path):
+    build_and_save(app, tmp_path)
+    open_saved(app)
+    card(app, "Month end").locator("[data-share]").click()
+    panel = app.wait_for_selector("[data-share-panel]")
+    assert "Add watermark: DRAFT" in app.inner_text("[data-share-holds]")     # what was typed
+    assert "folders and passwords aren't in it" in panel.inner_text()
+    out = tmp_path / "given.paperboy"
+    app.api.picks.append(str(out))
+    app.click("[data-share-save]")
+    app.wait_for_selector("[data-share-panel] [role=status]:has-text('Saved as given.paperboy')")
+    app.click("[data-share-panel] [role=status] .link")
+    app.wait_for_function("true")
+    assert ("reveal", str(out.resolve())) in app.api.shown
+
+    app.api.picks.append([str(out)])
+    app.click("[data-open-shared]")
+    notice = app.wait_for_selector("[data-shared-notice]").inner_text()
+    assert "“Month end”, from a shared file." in notice and "Nothing has been saved" in notice
+    assert app.locator("[data-step]").count() == 2
+    assert app.locator("[data-step=add_watermark] [data-field=text] input").input_value() == "DRAFT"
+    assert field(app, "folder").locator("input").input_value() == ""
+    assert app.inner_text("[data-save]") == "Save workflow"         # a new one, not theirs
+    assert len(kept(app)) == 1 and getattr(app.api, "runs", 0) == 0
+
+
+def test_closing_the_share_panel_goes_back_to_its_button(app, tmp_path):
+    build_and_save(app, tmp_path)
+    open_saved(app)
+    card(app, "Month end").locator("[data-share]").click()
+    app.click("[data-share-panel] button:has-text('Close')")
+    assert app.locator("[data-share-panel]").count() == 0
+    assert app.evaluate("document.activeElement.hasAttribute('data-share')")
+
+
+def test_a_shared_file_that_isnt_right_says_why_and_stays_on_the_list(app, tmp_path):
+    bad = tmp_path / "bad.paperboy"
+    bad.write_text("{}")
+    open_saved(app)
+    app.api.picks += [[str(bad)], []]
+    app.click("[data-open-shared]")
+    app.wait_for_selector(".shared-opener .bad:has-text('isn\\'t a workflow shared from Paperboy')")
+    app.click("[data-open-shared]")                                # cancelled: nothing happens
+    app.wait_for_function("!document.querySelector('[data-open-shared]').disabled")
+    assert app.locator("[data-page=saved]").count() == 1
+
+
+def test_the_share_panel_is_read_from_its_start(app, tmp_path):
+    build_and_save(app, tmp_path)
+    open_saved(app)
+    card(app, "Month end").locator("[data-share]").click()
+    app.wait_for_selector("[data-share-panel]")
+    assert app.evaluate("document.activeElement.getAttribute('aria-label')") == "Share Month end"
+    assert "The workflow's name: Month end" in app.inner_text("[data-share-holds]")
+
+
+def test_a_shared_workflow_that_cant_be_shown_says_so(app, tmp_path):
+    app.api.open_shared_workflow = lambda: {"workflow": {
+        "name": "x", "steps": [{"tool": "redact_pdf", "args": {"kinds": None}}], "options": {},
+        "retype": [], "pictures": [], "holds": []}}
+    open_saved(app)
+    app.click("[data-open-shared]")
+    app.wait_for_selector(".shared-opener .bad:has-text('wasn\\'t opened')")
+
+
+def test_a_shared_value_too_long_for_its_box_is_shown_in_full(app, tmp_path):
+    from paperboy.app import share
+    pages = "2," * 40 + "3-"
+    path = tmp_path / "x.paperboy"
+    path.write_bytes(share.pack("x", [{"tool": "delete_pages", "args": {"pages": pages}}], {}))
+    open_saved(app)
+    app.api.picks.append([str(path)])
+    app.click("[data-open-shared]")
+    item = app.wait_for_selector("[data-shared-notice] li:has-text('Delete pages')")
+    assert item.inner_text() == f"Delete pages: {pages}"
+    assert item.evaluate("e => e.scrollWidth <= e.clientWidth")            # wrapped, not cut
+
+
+def test_every_kind_of_option_is_shown_and_saved_as_the_file_has_it(app, tmp_path):
+    from paperboy.app import share
+    steps = [
+        {"tool": "rotate_pages", "args": {"degrees": 270, "pages": "1-2"}},
+        {"tool": "insert_blank_pages", "args": {"after": [0, 2], "count": 3}},
+        {"tool": "crop_pages", "args": {"margins": [1, 2.5, 3, 4], "unit": "mm"}},
+        {"tool": "set_metadata", "args": {"fields": {k: f"my {k}" for k in share.METADATA}}},
+        {"tool": "set_outline", "args": {"entries": [{"title": "A", "page": 1, "level": 1}]}},
+        {"tool": "redact_pdf", "args": {"texts": ["a b", "c"], "patterns": ["x+"],
+                                        "kinds": ["email", "iban"], "review": True,
+                                        "match_case": True, "fill": "white", "dpi": 200}},
+        {"tool": "add_watermark", "args": {"text": "T", "opacity": 0.55, "rotation": -30}}]
+    path = tmp_path / "x.paperboy"
+    path.write_bytes(share.pack("All", steps, {"name_pattern": "{name}-x"}))
+    open_saved(app)
+    app.api.picks.append([str(path)])
+    app.click("[data-open-shared]")
+    app.wait_for_selector("[data-shared-notice]")
+    save_as(app, "Mine")
+    [wf] = kept(app)
+    assert wf["options"]["name_pattern"] == "{name}-x"
+    for given, now in zip(steps, wf["steps"], strict=True):
+        assert {k: now["args"].get(k) for k in given["args"]} == given["args"]
+
+
+def test_what_a_shared_file_sets_under_more_options_is_shown(app, tmp_path):
+    from paperboy.app import share
+    path = tmp_path / "x.paperboy"
+    path.write_bytes(share.pack("<b>Odd</b>", [
+        {"tool": "add_watermark", "args": {"text": "<img src=x onerror=alert(1)>",
+                                           "opacity": 0.9}}],
+        {"stop_on_error": True}))
+    open_saved(app)
+    app.api.picks.append([str(path)])
+    app.click("[data-open-shared]")
+    notice = app.wait_for_selector("[data-shared-notice]")
+    assert "“<b>Odd</b>”" in notice.inner_text()                   # text, never markup
+    assert app.locator("#screen img[src=x]").count() == 0
+    assert field(app, "stop_on_error").locator("input").is_visible()
+    assert field(app, "stop_on_error").locator("input").is_checked()
+    assert app.locator("[data-step] [data-field=opacity] input").is_visible()

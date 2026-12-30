@@ -181,6 +181,12 @@ already exist** to run them all again. A workflow that saves into a folder of it
 no **Run now**: open it, look, then run it. Passwords aren't saved, so a workflow with **Add a password** asks you to
 type it again each time.
 
+To give a workflow to someone else, click **Share** on its card. Check the list of what
+you typed into it (names to redact, say), then **Save the file** and send it as you would any
+other. They click **Open a shared workflow** in **My workflows** and pick the file. It opens
+in the builder, not saved or run, for them to look over and choose their own PDFs. Your
+folders, passwords and pictures aren't in the file.
+
 When you run Paperboy from a copy of this repository, the app looks for a newer
 version on GitHub each time it opens. If there is one, a green download icon shows at
 the top right. Click it to see the new version and what's new, then **Update now** to
