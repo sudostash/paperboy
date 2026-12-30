@@ -3135,6 +3135,49 @@ def test_a_shared_file_that_isnt_right_says_why_and_stays_on_the_list(app, tmp_p
     assert app.locator("[data-page=saved]").count() == 1
 
 
+def test_the_share_panel_is_read_from_its_start(app, tmp_path):
+    build_and_save(app, tmp_path)
+    open_saved(app)
+    card(app, "Month end").locator("[data-share]").click()
+    app.wait_for_selector("[data-share-panel]")
+    assert app.evaluate("document.activeElement.getAttribute('aria-label')") == "Share Month end"
+    assert "The workflow's name: Month end" in app.inner_text("[data-share-holds]")
+
+
+def test_a_shared_workflow_that_cant_be_shown_says_so(app, tmp_path):
+    app.api.open_shared_workflow = lambda: {"workflow": {
+        "name": "x", "steps": [{"tool": "redact_pdf", "args": {"kinds": None}}], "options": {},
+        "retype": [], "pictures": []}}
+    open_saved(app)
+    app.click("[data-open-shared]")
+    app.wait_for_selector(".shared-opener .bad:has-text('wasn\\'t opened')")
+
+
+def test_every_kind_of_option_is_shown_and_saved_as_the_file_has_it(app, tmp_path):
+    from paperboy.app import share
+    steps = [
+        {"tool": "rotate_pages", "args": {"degrees": 270, "pages": "1-2"}},
+        {"tool": "insert_blank_pages", "args": {"after": [0, 2], "count": 3}},
+        {"tool": "crop_pages", "args": {"margins": [1, 2.5, 3, 4], "unit": "mm"}},
+        {"tool": "set_metadata", "args": {"fields": {k: f"my {k}" for k in share.METADATA}}},
+        {"tool": "set_outline", "args": {"entries": [{"title": "A", "page": 1, "level": 1}]}},
+        {"tool": "redact_pdf", "args": {"texts": ["a b", "c"], "patterns": ["x+"],
+                                        "kinds": ["email", "iban"], "review": True,
+                                        "match_case": True, "fill": "white", "dpi": 200}},
+        {"tool": "add_watermark", "args": {"text": "T", "opacity": 0.55, "rotation": -30}}]
+    path = tmp_path / "x.paperboy"
+    path.write_bytes(share.pack("All", steps, {"name_pattern": "{name}-x"}))
+    open_saved(app)
+    app.api.picks.append([str(path)])
+    app.click("[data-open-shared]")
+    app.wait_for_selector("[data-shared-notice]")
+    save_as(app, "Mine")
+    [wf] = kept(app)
+    assert wf["options"]["name_pattern"] == "{name}-x"
+    for given, now in zip(steps, wf["steps"], strict=True):
+        assert {k: now["args"].get(k) for k in given["args"]} == given["args"]
+
+
 def test_what_a_shared_file_sets_under_more_options_is_shown(app, tmp_path):
     from paperboy.app import share
     path = tmp_path / "x.paperboy"

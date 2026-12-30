@@ -248,12 +248,12 @@ left watching its folder.
   counted on the list.
 - **Share a workflow:** **Share**, on a saved workflow's card, saves it as a file
   (`Month end.paperboy`) to give to someone. The file holds the steps and their options. Your
-  folders, passwords and pictures aren't in it, but what you typed into the steps is, such as words to
-  redact, so the app lists that for you to check first. **Open a shared workflow** fills in
+  folders, passwords and pictures aren't in it, but what you typed is (the workflow's name, how
+  results are named, words to redact), so the app lists that for you to check first. **Open a shared workflow** fills in
   the builder from such a file. It saves nothing and runs nothing: look over the steps,
   choose your PDFs, then run it or save it as your own. A file with a tool or an option your version
-  doesn't have, or with hidden characters in its text, isn't opened. Neither is one that
-  names a folder or asks to replace files.
+  doesn't have isn't opened. Neither is one with a value its form couldn't show you, such as
+  an invisible character inside a name to redact, which would make the redaction miss it.
 - **Watch a folder:** on a saved workflow's card, **Watch folder** runs it on each PDF you
   add to its folder, with no more clicks, and lists what it did there. A PDF is run once it
   hasn't changed for 6 seconds and has its end, so one still being copied isn't read half

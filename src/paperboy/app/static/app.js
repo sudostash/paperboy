@@ -1759,7 +1759,8 @@
         h("strong", { text: `“${wf.name}”, from a shared file. ` }),
         "Nothing has been saved or run. Look over its steps and what's typed in them first, then choose the PDFs or a " +
         "folder, and use Try it on one PDF. Save workflow keeps it under My workflows." +
-        (wf.retype.length ? ` Type a password for ${wf.retype.join(" and ")}: passwords aren't shared.` : ""));
+        (wf.retype.length ? ` Type a password for ${wf.retype.join(" and ")}: passwords aren't shared.` : "") +
+        (wf.pictures.length ? ` Choose a picture, or type a text, for ${wf.pictures.join(" and ")}: pictures aren't shared.` : ""));
     }
     if (!wf.id) {
       return h("div", { class: "callout info", role: "note", "data-starter-notice": "" },
@@ -1872,7 +1873,15 @@
       btn.disabled = false;
       if (viewing !== "saved") return;       // the user moved on
       if (got.error) said.textContent = got.error;
-      else if (got.workflow) show("batch_process", { ...got.workflow, shared: true });
+      else if (got.workflow) {
+        try {
+          show("batch_process", { ...got.workflow, shared: true });
+        } catch (e) {                        // never half shown
+          await showSaved();
+          const place = document.querySelector(".shared-opener .bad");
+          if (place) place.textContent = "This workflow couldn't be shown, so it wasn't opened";
+        }
+      }
     } });
     return h("div", { class: "row shared-opener" }, btn, said);
   }
@@ -1902,13 +1911,14 @@
           h("button", { type: "button", class: "link", text: "Show in Finder", onclick: () => api.reveal(made.shared) }));
       }
     } });
-    place.replaceChildren(h("div", { class: "callout info small", "data-share-panel": "" },
+    const panel = h("div", { class: "callout info small", "data-share-panel": "", role: "group", tabindex: "-1", "aria-label": `Share ${wf.name}` },
       h("p", { text: "The file holds the steps and their options, for someone else to open in Paperboy. Your folders and passwords aren't in it." +
                      (got.pictures ? " Neither is the picture a step uses: they choose one of their own." : "") }),
       got.holds.length ? [h("p", {}, h("strong", { text: "It does hold what you typed. Check it's all right to share:" })),
-        h("ul", { "data-share-holds": "" }, got.holds.map((x) => h("li", { text: `${x.step}: ${x.texts.join(", ")}` })))] : null,
-      h("div", { class: "row" }, save, close), said));
-    save.focus();
+        h("ul", { "data-share-holds": "", tabindex: "0", "aria-label": "What you typed" }, got.holds.map((x) => h("li", { text: `${x.step}: ${x.texts.join(", ")}` })))] : null,
+      h("div", { class: "row" }, save, close), said);
+    place.replaceChildren(panel);
+    panel.focus();                           // before its list, not past it at the button
   }
 
   // Whether a watched folder's news is also shown as a notification by the system.

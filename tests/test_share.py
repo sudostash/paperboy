@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -95,19 +97,16 @@ def test_a_file_that_isnt_a_shared_workflow_is_refused(tmp_path, content):
     ({"options": {"output_dir": "/etc"}}, "options a shared one can't have"),
     ({"options": {"overwrite": True}}, "options a shared one can't have"),
     ({"options": {"recursive": "yes"}}, "right form"),
-    ({"steps": [{"tool": "add_watermark", "args": {"text": "a\u202eb"}}]}, "hidden"),
-    ({"steps": [{"tool": "add_watermark", "args": {"text": "a\x00b"}}]}, "hidden"),
-    ({"steps": [{"tool": "add_watermark", "args": {"te\u2066xt": "a"}}]}, "hidden"),
-    ({"steps": [{"tool": "redact_pdf", "args": {"texts": ["ok", "a\u009bb"]}}]}, "hidden"),
 ])
 def test_whats_wrong_in_a_shared_file_is_refused(tmp_path, changes, says):
     with pytest.raises(PdfUserError, match=says):
         share.unpack(shared(tmp_path, **changes))
 
 
-def test_numbers_that_arent_json_are_refused(tmp_path):
+@pytest.mark.parametrize("number", ["NaN", "-Infinity", "1e999", "-1e999", "1" * 5000])
+def test_numbers_that_arent_finite_are_refused(tmp_path, number):
     path = tmp_path / "x.paperboy"
-    path.write_text(shared(tmp_path).read_text().replace('"DRAFT"', "NaN"))
+    path.write_text(shared(tmp_path).read_text().replace('"DRAFT"', number))
     with pytest.raises(PdfUserError, match="couldn't be read"):
         share.unpack(path)
 
@@ -206,12 +205,34 @@ def test_passwords_and_pictures_stay_behind(api, tmp_path):
 
 def test_what_the_user_typed_is_shown_before_sharing(api):
     wf = save(api, [{"tool": "redact_pdf", "args": {"texts": ["Jordan Rivera", "Acme"]}},
-                    {"tool": "set_metadata", "args": {"fields": {"Author": "Jo"}}},
+                    {"tool": "set_metadata", "args": {"fields": {"author": "Jo"}}},
                     {"tool": "optimize_pdf", "args": {}}])
     look = api.workflow_to_share(wf)
     assert look["pictures"] is False
-    assert [h["texts"] for h in look["holds"]] == [["Jordan Rivera", "Acme"], ["Jo"]]
-    assert look["holds"][0]["step"] == "Redact"
+    assert [h["texts"] for h in look["holds"]] == [["Month end"], ["Jordan Rivera", "Acme"],
+                                                   ["Jo"]]
+    assert look["holds"][1]["step"] == "Redact"
+
+
+def test_every_word_in_the_file_was_shown_first(api, tmp_path):
+    typed = ["Smith v Jones", "{name}-Jordan acct 4471", "Rivera", "Jo", "x+y", "2-3",
+             "Intro", "https://example.com/case", "note to Sam", "Pat", "deu"]
+    wf = save(api, [
+        {"tool": "redact_pdf", "args": {"texts": ["Rivera"], "patterns": ["x+y"], "pages": "2-3"}},
+        {"tool": "set_metadata", "args": {"fields": {"author": "Jo"}}},
+        {"tool": "set_outline", "args": {"entries": [
+            {"title": "Intro", "link": "https://example.com/case"}]}},
+        {"tool": "add_comments", "args": {"author": "Pat", "comments": [
+            {"type": "note", "comment": "note to Sam", "page": 1}]}},
+        {"tool": "ocr_pdf", "args": {"language": "deu"}},
+    ], {"name_pattern": "{name}-Jordan acct 4471"}, name="Smith v Jones")
+    shown = {t for h in api.workflow_to_share(wf)["holds"] for t in h["texts"]}
+    assert set(typed) <= shown
+    api.picks.append(str(tmp_path / "x.paperboy"))
+    text = (tmp_path / "x.paperboy") if api.share_workflow(wf).get("shared") else None
+    assert all(json.dumps(t)[1:-1] in text.read_text(encoding="utf-8") for t in typed)
+    # and it opens for whoever is given it
+    assert opened(api, text)["workflow"]["options"] == {"name_pattern": "{name}-Jordan acct 4471"}
 
 
 def test_a_workflow_that_cant_run_or_isnt_there_isnt_shared(api, tmp_path):
@@ -231,7 +252,7 @@ def test_a_workflow_that_cant_run_or_isnt_there_isnt_shared(api, tmp_path):
 
 def test_opening_one_saves_and_runs_nothing(api, tmp_path):
     got = opened(api, shared(tmp_path, options={"stop_on_error": True}))
-    assert got == {"workflow": {"name": "Month end", "steps": STEPS, "retype": [],
+    assert got == {"workflow": {"name": "Month end", "steps": STEPS, "retype": [], "pictures": [],
                                 "options": {"stop_on_error": True}}}
     assert api.saved_workflows()["workflows"] == []
     assert os.listdir(tmp_path) == ["wf.paperboy"]
@@ -261,6 +282,114 @@ def test_a_step_cant_name_the_files_it_reads_or_writes(api, tmp_path):
     steps = [{"tool": "optimize_pdf", "args": {"input_path": "/etc/passwd", "overwrite": True,
                                                "output_path": "/tmp/x.pdf"}}]
     assert opened(api, shared(tmp_path, steps=steps))["workflow"]["steps"][0]["args"] == {}
+
+
+def redact(**args):
+    return [{"tool": "redact_pdf", "args": args}]
+
+
+@pytest.mark.parametrize("hidden", [
+    "\u200b", "\u00ad", "\u200e", "\u200d", "\u202e", "\u2066", "\ufeff", "\u3164", "\u2800",
+    "\ufe0f", "\U000e0041", "\U000e0100", "\u00a0", "\u2009", "\x00", "\x9b", "\n", "\t", "\ue000",
+    "\u2028", "    "])
+def test_text_that_would_hide_something_isnt_opened(api, tmp_path, hidden):
+    text = f"Jo{hidden}hn Smith"
+    for changes in ({"steps": redact(texts=["ok", text], kinds=["email"])},
+                    {"steps": redact(patterns=[text])}, {"steps": redact(texts=["a"], pages=text)},
+                    {"steps": [{"tool": "set_metadata", "args": {"fields": {"title": text}}}]},
+                    {"steps": [{"tool": "set_outline", "args": {"entries": [{"title": text}]}}]},
+                    {"options": {"name_pattern": "{name}" + text}}):
+        assert set(opened(api, shared(tmp_path, **changes))) == {"error"}
+
+
+def test_text_in_any_language_is_opened(api, tmp_path):
+    texts = ["José Ñandú", "Zoë  O’Neil", "山田　太郎", "Ελένη", "محمد", "नमस्ते", "50% €10", "א"]
+    got = opened(api, shared(tmp_path, steps=redact(texts=texts)))
+    assert got["workflow"]["steps"][0]["args"]["texts"] == texts
+
+
+def test_spaces_around_a_value_cant_push_it_out_of_sight(api, tmp_path):
+    steps = redact(texts=["  John Smith "], pages=" " * 300 + "1")
+    [step] = opened(api, shared(tmp_path, steps=steps))["workflow"]["steps"]
+    assert step["args"] == {"texts": ["John Smith"], "pages": "1"}
+
+
+def test_a_value_left_empty_is_dropped(api, tmp_path):
+    steps = redact(texts=["a", " "], kinds=None, pages="  ", patterns=[])
+    [step] = opened(api, shared(tmp_path, steps=steps))["workflow"]["steps"]
+    assert step["args"] == {"texts": ["a"]}
+
+
+@pytest.mark.parametrize("tool, args", [
+    ("redact_pdf", {"texts": ["a"], "fill": "zz"}),
+    ("redact_pdf", {"texts": ["a"], "rasterize": "zz"}),
+    ("redact_pdf", {"texts": ["a"], "review": "yes"}),
+    ("redact_pdf", {"texts": ["a"], "match_case": 1}),
+    ("redact_pdf", {"texts": ["a"], "kinds": ["email", "zz"]}),
+    ("redact_pdf", {"texts": ["a"], "dpi": True}),
+    ("redact_pdf", {"texts": "a"}),
+    ("redact_pdf", {"texts": [5]}),
+    ("encrypt_pdf", {"algorithm": [1]}),
+    ("encrypt_pdf", {"allow_copy": {"a": [1]}}),
+    ("rotate_pages", {"degrees": 90.0}),
+    ("rotate_pages", {"degrees": 45}),
+    ("add_watermark", {"text": "x", "rotation": 1e300}),
+    ("crop_pages", {"margins": [1, 2, 3]}),
+    ("crop_pages", {"margins": [1, 2, 3, "4"]}),
+    ("insert_blank_pages", {"after": [1.5]}),
+    ("set_metadata", {"fields": {"Secret": "x"}}),
+    ("set_metadata", {"fields": {"title": None}}),
+    ("set_outline", {"entries": [{"title": "a", "page": 1, "extra": 1}]}),
+    ("set_outline", {"entries": ["a"]}),
+])
+def test_a_value_the_form_couldnt_show_isnt_opened(api, tmp_path, tool, args):
+    path = shared(tmp_path, steps=[{"tool": tool, "args": args}])
+    assert set(opened(api, path)) == {"error"}
+
+
+@pytest.mark.parametrize("kind, value", [
+    ("text", 5), ("lines", "a"), ("lines", [5]), ("toggle", 1), ("integer", True),
+    ("integer", 1.0), ("number", "1"), ("number", 1e12), ("integers", [None]), ("checks", [[]]),
+    ("choice", "b"), ("margins", [1]), ("margins", [1, 2, 3, None]), ("rows", {}),
+    ("rows", [5]), ("rows", [{"b": 1}]), ("rows", [{"a": 5}]), ("metadata", []),
+    ("metadata", {"title": 5}), ("metadata", {"secret": "x"})])
+def test_a_value_of_the_wrong_kind_is_refused_whatever_the_tool_says(kind, value):
+    field = {"name": "x", "label": "X", "kind": kind, "options": [{"value": "a"}],
+             "columns": [{"name": "a", "label": "A", "kind": "text"}]}
+    with pytest.raises(PdfUserError, match=r"^Step 1 \(T\): X"):
+        share.checked({"name": "a", "options": {}, "steps": [
+            {"tool": "t", "args": {"x": value}}]}, {"t": {"title": "T", "fields": [field]}})
+
+
+def test_the_metadata_names_are_the_forms_own():
+    page = (Path(A.__file__).parent / "static" / "app.js").read_text(encoding="utf-8")
+    listed = page[page.index("const METADATA"):].split(";")[0]
+    assert re.findall(r'\["(\w+)", ', listed) == list(share.METADATA)
+
+
+def test_a_field_of_a_new_kind_isnt_shared_until_its_checked():
+    known = {"t": {"title": "T", "fields": [{"name": "x", "label": "X", "kind": "new"}]}}
+    with pytest.raises(PdfUserError, match="can't be shared"):
+        share.checked({"name": "a", "options": {}, "steps": [
+            {"tool": "t", "args": {"x": [1]}}]}, known)
+
+
+def test_one_that_couldnt_be_opened_isnt_shared(api):
+    wf = save(api, [{"tool": "add_watermark", "args": {"text": "a\u200bb"}}])
+    for call in (api.workflow_to_share, api.share_workflow):
+        assert "can't be seen" in call(wf)["error"]
+
+
+def test_whoever_opens_it_is_told_to_choose_a_picture(api, tmp_path):
+    steps = [{"tool": "add_watermark", "args": {"image_path": "/x/logo.png"}}, *STEPS]
+    assert opened(api, shared(tmp_path, steps=steps))["workflow"]["pictures"] == ["Add watermark"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="no modes")
+def test_the_file_can_be_read_as_any_new_file_can(tmp_path):
+    (tmp_path / "plain").write_text("x")
+    share.write(tmp_path / "x.paperboy", b"{}")
+    assert (tmp_path / "x.paperboy").stat().st_mode == (tmp_path / "plain").stat().st_mode
 
 
 def test_a_name_pattern_that_makes_a_path_is_refused(api, tmp_path):

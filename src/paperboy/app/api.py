@@ -66,7 +66,7 @@ MAX_REVIEWS = 4                # searches for personal data kept for Redact to u
 REVIEW_LIFETIME_S = 1800       # a search expires after this, as the review page's links do
 MAX_PDFS = 1000                # PDFs of a folder one run of a workflow takes
 MAX_RUN_S = 12 * 3600          # and the longest it goes on starting them: overnight
-TYPED = {"text", "longtext", "lines", "rows", "metadata"}   # fields the user types into
+TYPED = {"text", "pages", "lines", "rows", "metadata"}   # fields the user types into
 PDF_END = 2048                 # where in a PDF its end is looked for, from the last byte
 # batch_process's words for an AI, and the workflow screen's for the same thing.
 WORKFLOW_WORDS = (
@@ -707,18 +707,20 @@ class Api:
         first: {"holds": [{"step", "texts"}], "pictures": whether it uses some (they're
         left out)} or {"error": why it can't be shared}."""
         try:
-            wf, steps = self._shareable(workflow_id)
+            wf, pictures = self._shareable(workflow_id)
         except PdfUserError as exc:
             return {"error": str(exc)}
-        known, holds = self._steps(), []
-        for step in steps:
+        known, holds = self._steps(), [{"step": "The workflow's name", "texts": [wf["name"]]}]
+        if "name_pattern" in wf["options"]:
+            holds.append({"step": "Name the results", "texts": [wf["options"]["name_pattern"]]})
+        for step in wf["steps"]:
             form = known[step["tool"]]
             typed = [step["args"][f["name"]] for f in form["fields"]
                      if f["kind"] in TYPED and f["name"] in step["args"]]
-            texts = [t for v in typed for t in _texts_in(v) if t.strip()]
+            texts = [t for v in typed for t in _texts_in(v)]
             if texts:
                 holds.append({"step": form["title"], "texts": texts})
-        return {"holds": holds, "pictures": steps != wf["steps"]}
+        return {"holds": holds, "pictures": pictures}
 
     @_own_page
     def share_workflow(self, workflow_id: str) -> dict:
@@ -727,8 +729,8 @@ class Api:
         {"shared": the file, or None if the user cancelled} or {"error": why not}."""
         from ..paths import resolve
         try:
-            wf, steps = self._shareable(workflow_id)
-            data = share.pack(wf["name"], steps, wf["options"])
+            wf, _ = self._shareable(workflow_id)
+            data = share.pack(wf["name"], wf["steps"], wf["options"])
             chosen = self.choose_save(saved.folder_name(wf["name"]) + share.SUFFIX)
             if not chosen:
                 return {"shared": None}
@@ -743,13 +745,15 @@ class Api:
             return {"error": str(exc)}
         return {"shared": str(path)}
 
-    def _shareable(self, workflow_id: str) -> tuple[dict, list[dict]]:
-        """A saved workflow, and its steps without what a shared one leaves out."""
+    def _shareable(self, workflow_id: str) -> tuple[dict, bool]:
+        """A saved workflow without what a shared one leaves out, checked as whoever opens
+        it will have it checked, and whether pictures were left out."""
         known = self._steps()
         wf = self._described(self._saved.get(workflow_id), known)
         if wf["problem"]:
             raise PdfUserError(f"It can't be shared until this is put right: {wf['problem']}")
-        return wf, self._without_files(wf["steps"], known)
+        steps = self._without_files(wf["steps"], known)
+        return share.checked({**wf, "steps": steps}, known), steps != wf["steps"]
 
     @staticmethod
     def _without_files(steps: list[dict], known: dict) -> list[dict]:
@@ -763,8 +767,9 @@ class Api:
     @_own_page
     def open_shared_workflow(self) -> dict:
         """A workflow from a file the user picks, for the builder to show. Nothing is saved
-        or run. {"workflow": {"name", "steps", "options", "retype"}, or None if the user
-        cancelled} or {"error": why it can't be opened}."""
+        or run. {"workflow": {"name", "steps", "options", "retype", "pictures" (the steps
+        that need one chosen)}, or None if the user cancelled} or {"error": why it can't be
+        opened}."""
         from ..paths import resolve
         chosen = self.choose_files("workflow", False)
         if not chosen:
@@ -772,16 +777,19 @@ class Api:
         server, known = _server(), self._steps()
         try:
             wf = share.unpack(resolve(chosen[0], self._settings))
-            if "name_pattern" in wf["options"]:
-                server._name_pattern(wf["options"]["name_pattern"])
             wf["steps"] = self._without_files(self._without_secrets(wf["steps"], known), known)
             described = self._described({**wf, "id": None, "saved": None, "results": None},
                                         known)
             if described["problem"]:
                 raise PdfUserError(described["problem"])
+            wf = share.checked(wf, known)
+            server._name_pattern(wf["options"].get("name_pattern"))
         except (PdfUserError, server.ToolError) as exc:
             return {"error": _in_app_words(str(exc))}
-        return {"workflow": {k: described[k] for k in ("name", "steps", "options", "retype")}}
+        # A stamp of a picture, which isn't in the file, comes with nothing to stamp.
+        pictures = [known[s["tool"]]["title"] for s in wf["steps"]
+                    if s["tool"] == "add_watermark" and "text" not in s["args"]]
+        return {"workflow": {**wf, "retype": described["retype"], "pictures": pictures}}
 
     # --- watching their folders -----------------------------------------------------------
 
