@@ -3076,7 +3076,7 @@ def test_a_watched_folders_list_is_drawn_whole(app, tmp_path):
               "error": None} for n in range(150)]
     now = {wf["id"]: {"watching": True, "running": False, "error": None, "output_dir": "/y",
                       "unfinished": [], "files": files}}
-    app.api.watch_workflow = lambda *a: now
+    app.api.watch_workflow = lambda *a: {"watching": now}
     app.api.watching = lambda: now
     open_saved(app)
     app.click("[data-watch]")
